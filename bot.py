@@ -8,9 +8,21 @@ import xml.etree.ElementTree as ET
 
 TELEGRAM_TOKEN = "".join(os.environ["TELEGRAM_TOKEN"].split())
 MY_CHAT_ID = "".join(os.environ["MY_CHAT_ID"].split())
-
 ACCOUNT_BALANCE = 1000
 RISK_PCT = 1.0
+
+def fetch_spot_gold():
+    try:
+        req = urllib.request.Request("https://api.gold-api.com/price/XAU", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return float(json.loads(resp.read().decode("utf-8"))["price"])
+    except Exception:
+        try:
+            req = urllib.request.Request("https://data-asg.goldprice.org/dbXRates/USD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return float(json.loads(resp.read().decode("utf-8"))["items"][0]["xauPrice"])
+        except Exception:
+            return None
 
 def fetch_gold_ohlc(interval="1m", range_str="1d"):
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range={range_str}&interval={interval}"
@@ -78,7 +90,6 @@ def detect_candle_pattern(opens, highs, lows, closes):
     return "NONE", "لا يوجد نموذج شمعة واضح"
 
 def run_once():
-    # 1) تحليل فريم 5 دقائق (الاتجاه + الدعم والمقاومة)
     _, h5, l5, c5 = fetch_gold_ohlc("5m", "2d")
     c5, h5, l5 = c5[:-1], h5[:-1], l5[:-1]
     m5_ema9 = calc_ema(c5[-30:], 9)
@@ -88,15 +99,20 @@ def run_once():
     support_5m = min(l5[-20:])
     resistance_5m = max(h5[-20:])
 
-    # 2) تحليل فريم 1 دقيقة (نقطة الدخول + الشموع + ATR)
     o1, h1, l1, c1 = fetch_gold_ohlc("1m", "1d")
     o1, h1, l1, c1 = o1[:-1], h1[:-1], l1[:-1], c1[:-1]
-    price = c1[-1]
+    fut_price = c1[-1]
     m1_ema9 = calc_ema(c1[-30:], 9)
     m1_ema21 = calc_ema(c1[-50:], 21)
     m1_rsi = calc_rsi(c1, 14)
     atr1 = statistics.mean([h1[i] - l1[i] for i in range(-14, 0)])
     candle_dir, candle_name = detect_candle_pattern(o1, h1, l1, c1)
+
+    # ضبط السعر ومستويات الدخول على السعر الفوري الحقيقي (XAU/USD)
+    spot = fetch_spot_gold()
+    offset = (fut_price - spot) if spot else 0.0
+    price = spot if spot else fut_price
+    price_label = "السعر الفوري (XAU/USD)" if spot else "السعر الآجل (GC=F)"
 
     stop_dist = max(atr1 * 2.0, 1.0)
     max_risk_usd = ACCOUNT_BALANCE * (RISK_PCT / 100)
@@ -105,18 +121,17 @@ def run_once():
     time_str, session_name = get_egypt_session()
     news_note = get_news_note()
 
-    # مناطق الدخول المقترحة من الشارت
-    buy_zone = f"{support_5m:.2f} – {min(m5_ema9, m5_ema21):.2f}"
-    sell_zone = f"{max(m5_ema9, m5_ema21):.2f} – {resistance_5m:.2f}"
+    buy_zone = f"{support_5m - offset:.2f} – {min(m5_ema9, m5_ema21) - offset:.2f}"
+    sell_zone = f"{max(m5_ema9, m5_ema21) - offset:.2f} – {resistance_5m - offset:.2f}"
 
-    if m5_trend == "UP" and m1_ema9 > m1_ema21 and m1_rsi < 68 and (candle_dir == "BULLISH" or price > m1_ema9):
+    if m5_trend == "UP" and m1_ema9 > m1_ema21 and m1_rsi < 68 and (candle_dir == "BULLISH" or fut_price > m1_ema9):
         sl, tp = price - stop_dist, price + (stop_dist * 2.0)
         signal = (
             f"🟢 إشارة شراء (توافق 5m + 1m)\n"
             f"الدخول: {price:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n"
             f"🛡️ الحجم الآمن ({RISK_PCT}%): {ounces:.2f} أونصة ({lots:.3f} لوت)"
         )
-    elif m5_trend == "DOWN" and m1_ema9 < m1_ema21 and m1_rsi > 32 and (candle_dir == "BEARISH" or price < m1_ema9):
+    elif m5_trend == "DOWN" and m1_ema9 < m1_ema21 and m1_rsi > 32 and (candle_dir == "BEARISH" or fut_price < m1_ema9):
         sl, tp = price + stop_dist, price - (stop_dist * 2.0)
         signal = (
             f"🔴 إشارة بيع (توافق 5m + 1m)\n"
@@ -127,13 +142,13 @@ def run_once():
         signal = "⏳ انتظار: السعر بين المناطق ولم يتأكد التقاطع على الفريمين"
 
     msg = (
-        f"⚡ تقرير الذهب السريع ({time_str} مصر | 5m + 1m)\n"
-        f"السعر: {price:.2f} | ATR(1m): {atr1:.2f}\n"
+        f"⚡ تقرير الذهب الفوري ({time_str} مصر | 5m + 1m)\n"
+        f"{price_label}: {price:.2f} | ATR(1m): {atr1:.2f}\n"
         f"فريم 5m: {m5_trend} (RSI: {m5_rsi}) | فريم 1m: {candle_name} (RSI: {m1_rsi})\n"
         f"الجلسة: {session_name}\n"
         f"{news_note}\n\n"
-        f"📍 منطقة الشراء المحتملة: {buy_zone}\n"
-        f"📍 منطقة البيع المحتملة: {sell_zone}\n\n"
+        f"📍 منطقة الشراء: {buy_zone}\n"
+        f"📍 منطقة البيع: {sell_zone}\n\n"
         f"{signal}"
     )
 
