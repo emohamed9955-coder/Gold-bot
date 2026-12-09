@@ -1,160 +1,282 @@
-import datetime
-import json
 import os
-import statistics
-import urllib.parse
+import json
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
 
-TELEGRAM_TOKEN = "".join(os.environ["TELEGRAM_TOKEN"].split())
-MY_CHAT_ID = "".join(os.environ["MY_CHAT_ID"].split())
-ACCOUNT_BALANCE = 1000
-RISK_PCT = 1.0
+TELEGRAM_TOKEN = "".join(os.environ.get("TELEGRAM_TOKEN", "").split())
+MY_CHAT_ID = "".join(os.environ.get("MY_CHAT_ID", "").split())
+
+def fetch_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 def fetch_spot_gold():
     try:
-        req = urllib.request.Request("https://api.gold-api.com/price/XAU", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return float(json.loads(resp.read().decode("utf-8"))["price"])
+        data = fetch_json("https://api.gold-api.com/price/XAU")
+        if "price" in data and data["price"]:
+            return float(data["price"])
     except Exception:
-        try:
-            req = urllib.request.Request("https://data-asg.goldprice.org/dbXRates/USD", headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                return float(json.loads(resp.read().decode("utf-8"))["items"][0]["xauPrice"])
-        except Exception:
-            return None
-
-def fetch_gold_ohlc(interval="1m", range_str="1d"):
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range={range_str}&interval={interval}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    q = data["chart"]["result"][0]["indicators"]["quote"][0]
-    cleaned = [(o, h, l, c) for o, h, l, c in zip(q["open"], q["high"], q["low"], q["close"]) if None not in (o, h, l, c)]
-    return [x[0] for x in cleaned], [x[1] for x in cleaned], [x[2] for x in cleaned], [x[3] for x in cleaned]
-
-def get_egypt_session():
-    egypt_tz = datetime.timezone(datetime.timedelta(hours=2))
-    now = datetime.datetime.now(egypt_tz)
-    h = now.hour
-    if 15 <= h < 19:
-        return now.strftime("%H:%M"), "تداخل لندن + نيويورك ✅"
-    elif 10 <= h < 15:
-        return now.strftime("%H:%M"), "جلسة لندن ✅"
-    elif 19 <= h < 23:
-        return now.strftime("%H:%M"), "نهاية نيويورك ⚠️"
-    return now.strftime("%H:%M"), "آسيا / خارج الذروة ❌"
-
-def get_news_note():
-    rss_url = "https://news.google.com/rss/search?q=gold+price+OR+Federal+Reserve+OR+CPI+XAUUSD&hl=en-US&gl=US&ceid=US:en"
-    keywords = ["fed", "fomc", "rate", "cpi", "inflation", "nfp", "payroll", "powell"]
+        pass
     try:
-        req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            root = ET.fromstring(resp.read())
-        titles = [item.find("title").text for item in root.findall(".//item")[:2]]
-        has_risk = any(any(k in t.lower() for k in keywords) for t in titles)
-        return "⚠️ تنبيه: أخبار فائدة/تضخم في العناوين (تداول بحذر)" if has_risk else "✅ العناوين هادئة نسبياً"
+        data = fetch_json("https://data-asg.goldprice.org/dbXRates/USD")
+        items = data.get("items", [])
+        if items and "xauPrice" in items[0]:
+            return float(items[0]["xauPrice"])
     except Exception:
-        return "⚠️ تعذر فحص الأخبار"
+        pass
+    return None
 
-def calc_ema(prices, period):
+def fetch_gold_ohlc(range_str="1d", interval="5m"):
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range={range_str}&interval={interval}"
+    data = fetch_json(url)
+    result = data["chart"]["result"][0]
+    quote = result["indicators"]["quote"][0]
+    opens = quote.get("open", [])
+    highs = quote.get("high", [])
+    lows = quote.get("low", [])
+    closes = quote.get("close", [])
+    vols = quote.get("volume", [])
+    candles = []
+    for i in range(len(closes)):
+        if opens[i] is not None and highs[i] is not None and lows[i] is not None and closes[i] is not None:
+            v = vols[i] if i < len(vols) and vols[i] is not None else 0
+            candles.append({"o": float(opens[i]), "h": float(highs[i]), "l": float(lows[i]), "c": float(closes[i]), "v": float(v)})
+    return candles
+
+def calc_ema(values, period):
+    if len(values) < period:
+        return sum(values) / len(values)
     k = 2 / (period + 1)
-    ema = prices[0]
-    for p in prices[1:]:
-        ema = (p * k) + (ema * (1 - k))
+    ema = sum(values[:period]) / period
+    for v in values[period:]:
+        ema = (v * k) + (ema * (1 - k))
     return ema
 
-def calc_rsi(prices, period=14):
-    diffs = [prices[i] - prices[i - 1] for i in range(-period, 0)]
-    avg_gain = sum(d for d in diffs if d > 0) / period
-    avg_loss = sum(abs(d) for d in diffs if d < 0) / period
+def calc_rsi(closes, period=7):
+    if len(closes) <= period:
+        return 50.0
+    gains, losses = [], []
+    for i in range(1, len(closes)):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(diff, 0.0))
+        losses.append(max(-diff, 0.0))
+    avg_gain = sum(gains[-period:]) / period
+    avg_loss = sum(losses[-period:]) / period
     if avg_loss == 0:
-        return 95.0
-    return round(100 - (100 / (1 + (avg_gain / avg_loss))), 1)
+        return 100.0
+    rs = avg_gain / avg_loss
+    return 100.0 - (100.0 / (1.0 + rs))
 
-def detect_candle_pattern(opens, highs, lows, closes):
-    o1, c1 = opens[-2], closes[-2]
-    o2, h2, l2, c2 = opens[-1], highs[-1], lows[-1], closes[-1]
-    body2 = max(abs(c2 - o2), 0.01)
-    upper_wick = h2 - max(o2, c2)
-    lower_wick = min(o2, c2) - l2
-    if c1 < o1 and c2 > o2 and o2 <= c1 and c2 >= o1:
-        return "BULLISH", "ابتلاع شرائي 🕯️"
-    if lower_wick >= (2 * body2) and upper_wick <= body2 and c2 >= o2:
-        return "BULLISH", "مطرقة / بن بار صاعد 🔨"
-    if c1 > o1 and c2 < o2 and o2 >= c1 and c2 <= o1:
-        return "BEARISH", "ابتلاع بيعي 🕯️"
-    if upper_wick >= (2 * body2) and lower_wick <= body2 and c2 <= o2:
-        return "BEARISH", "شهاب / بن بار هابط ☄️"
-    return "NONE", "لا يوجد نموذج شمعة واضح"
+def calc_atr(candles, period=14):
+    if len(candles) < 2:
+        return 2.0
+    trs = []
+    for i in range(1, len(candles)):
+        h, l, prev_c = candles[i]["h"], candles[i]["l"], candles[i - 1]["c"]
+        trs.append(max(h - l, abs(h - prev_c), abs(l - prev_c)))
+    recent = trs[-period:]
+    return sum(recent) / len(recent)
 
-def run_once():
-    _, h5, l5, c5 = fetch_gold_ohlc("5m", "2d")
-    c5, h5, l5 = c5[:-1], h5[:-1], l5[:-1]
-    m5_ema9 = calc_ema(c5[-30:], 9)
-    m5_ema21 = calc_ema(c5[-50:], 21)
-    m5_rsi = calc_rsi(c5, 14)
-    m5_trend = "UP" if m5_ema9 > m5_ema21 else "DOWN"
-    support_5m = min(l5[-20:])
-    resistance_5m = max(h5[-20:])
+def calc_vwap(candles):
+    total_pv = 0.0
+    total_v = 0.0
+    typical_prices = []
+    for c in candles:
+        tp = (c["h"] + c["l"] + c["c"]) / 3.0
+        typical_prices.append(tp)
+        if c["v"] > 0:
+            total_pv += tp * c["v"]
+            total_v += c["v"]
+    if total_v > 0:
+        return total_pv / total_v
+    return sum(typical_prices) / len(typical_prices)
 
-    o1, h1, l1, c1 = fetch_gold_ohlc("1m", "1d")
-    o1, h1, l1, c1 = o1[:-1], h1[:-1], l1[:-1], c1[:-1]
-    fut_price = c1[-1]
-    m1_ema9 = calc_ema(c1[-30:], 9)
-    m1_ema21 = calc_ema(c1[-50:], 21)
-    m1_rsi = calc_rsi(c1, 14)
-    atr1 = statistics.mean([h1[i] - l1[i] for i in range(-14, 0)])
-    candle_dir, candle_name = detect_candle_pattern(o1, h1, l1, c1)
+def calc_fibonacci(candles, offset=0.0, lookback=40):
+    window = candles[-lookback:] if len(candles) >= lookback else candles
+    swing_high = max(c["h"] for c in window) - offset
+    swing_low = min(c["l"] for c in window) - offset
+    diff = swing_high - swing_low
+    if diff <= 0:
+        return swing_high, swing_low, swing_high, swing_high, swing_high
+    fib_382 = swing_high - (diff * 0.382)
+    fib_500 = swing_high - (diff * 0.500)
+    fib_618 = swing_high - (diff * 0.618)
+    return swing_high, swing_low, fib_382, fib_500, fib_618
 
-    # ضبط السعر ومستويات الدخول على السعر الفوري الحقيقي (XAU/USD)
-    spot = fetch_spot_gold()
-    offset = (fut_price - spot) if spot else 0.0
-    price = spot if spot else fut_price
-    price_label = "السعر الفوري (XAU/USD)" if spot else "السعر الآجل (GC=F)"
+def analyze_timeframe(candles, offset=0.0):
+    closes = [c["c"] - offset for c in candles]
+    ema9 = calc_ema(closes, 9)
+    ema21 = calc_ema(closes, 21)
+    rsi7 = calc_rsi(closes, 7)
+    if ema9 > ema21 and rsi7 >= 45:
+        return "BUY", "🟢 صاعد", ema9, ema21, rsi7
+    elif ema9 < ema21 and rsi7 <= 55:
+        return "SELL", "🔴 هابط", ema9, ema21, rsi7
+    return "NEUTRAL", "🟡 عرضي", ema9, ema21, rsi7
 
-    stop_dist = max(atr1 * 2.0, 1.0)
-    max_risk_usd = ACCOUNT_BALANCE * (RISK_PCT / 100)
-    ounces = max_risk_usd / stop_dist
-    lots = ounces / 100
-    time_str, session_name = get_egypt_session()
-    news_note = get_news_note()
+def detect_candle_pattern(candles):
+    if len(candles) < 2:
+        return "لا يوجد نموذج", "NEUTRAL"
+    prev = candles[-2]
+    curr = candles[-1]
+    body = abs(curr["c"] - curr["o"])
+    upper_wick = curr["h"] - max(curr["o"], curr["c"])
+    lower_wick = min(curr["o"], curr["c"]) - curr["l"]
+    if curr["c"] > curr["o"] and prev["c"] < prev["o"] and curr["c"] >= prev["o"] and curr["o"] <= prev["c"]:
+        return "Bullish Engulfing (ابتلاع شرائي)", "BUY"
+    if curr["c"] < curr["o"] and prev["c"] > prev["o"] and curr["c"] <= prev["o"] and curr["o"] >= prev["c"]:
+        return "Bearish Engulfing (ابتلاع بيعي)", "SELL"
+    if body > 0 and lower_wick >= (body * 2.0) and upper_wick <= (body * 0.5):
+        return "Hammer (مطرقة صاعدة)", "BUY"
+    if body > 0 and upper_wick >= (body * 2.0) and lower_wick <= (body * 0.5):
+        return "Shooting Star (شهاب هابط)", "SELL"
+    return "لا يوجد نموذج مؤكد", "NEUTRAL"
 
-    buy_zone = f"{support_5m - offset:.2f} – {min(m5_ema9, m5_ema21) - offset:.2f}"
-    sell_zone = f"{max(m5_ema9, m5_ema21) - offset:.2f} – {resistance_5m - offset:.2f}"
+def check_news_alert():
+    try:
+        url = "https://news.google.com/rss/search?q=gold+price+OR+Federal+Reserve+OR+CPI+XAUUSD&hl=en-US&gl=US&ceid=US:en"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            xml_data = resp.read()
+        root = ET.fromstring(xml_data)
+        keywords = ["fed", "powell", "cpi", "inflation", "interest rate", "payroll", "nfp"]
+        for item in root.findall("./channel/item")[:5]:
+            raw_title = item.findtext("title") or ""
+            title = raw_title.lower()
+            for kw in keywords:
+                if kw in title:
+                    return f"⚠️ تنبيه أخبار مهمة: {raw_title}"
+    except Exception:
+        pass
+    return "✅ لا توجد أخبار عاجلة حالياً"
 
-    if m5_trend == "UP" and m1_ema9 > m1_ema21 and m1_rsi < 68 and (candle_dir == "BULLISH" or fut_price > m1_ema9):
-        sl, tp = price - stop_dist, price + (stop_dist * 2.0)
-        signal = (
-            f"🟢 إشارة شراء (توافق 5m + 1m)\n"
-            f"الدخول: {price:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n"
-            f"🛡️ الحجم الآمن ({RISK_PCT}%): {ounces:.2f} أونصة ({lots:.3f} لوت)"
+def get_egypt_session():
+    egypt_now = datetime.now(timezone(timedelta(hours=2)))
+    h = egypt_now.hour
+    time_str = egypt_now.strftime("%I:%M %p")
+    if 15 <= h < 19:
+        return time_str, "🔥 ذروة السيولة (لندن + نيويورك)"
+    elif 10 <= h < 15:
+        return time_str, "🟢 جلسة لندن (حركة جيدة)"
+    elif 19 <= h < 23:
+        return time_str, "🟡 جلسة نيويورك المتأخرة"
+    return time_str, "🔴 جلسة آسيا (سيولة ضعيفة - يفضل الانتظار)"
+
+def send_telegram(text):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    payload = json.dumps({"chat_id": MY_CHAT_ID, "text": text}).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.read().decode("utf-8")
+
+def run_bot():
+    c1h = fetch_gold_ohlc("5d", "1h")
+    c15 = fetch_gold_ohlc("2d", "15m")
+    c5 = fetch_gold_ohlc("1d", "5m")
+    c1 = fetch_gold_ohlc("1d", "1m")
+    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25 or len(c1) < 10:
+        send_telegram("⚠️ البيانات غير كافية للتحليل حالياً.")
+        return
+
+    fut_price = c1[-1]["c"]
+    spot_price = fetch_spot_gold()
+    if spot_price:
+        offset = fut_price - spot_price
+        price = spot_price
+        price_note = "سعر فوري لحظي (Spot)"
+    else:
+        offset = 0.0
+        price = fut_price
+        price_note = "سعر العقود الآجلة (GC=F)"
+
+    dir_1h, lbl_1h, _, _, rsi_1h = analyze_timeframe(c1h, offset)
+    dir_15m, lbl_15m, _, _, rsi_15m = analyze_timeframe(c15, offset)
+    dir_5m_base, lbl_5m, ema9, ema21, rsi7 = analyze_timeframe(c5, offset)
+
+    vwap = calc_vwap(c5) - offset
+    atr = calc_atr(c5, 14)
+    s_high, s_low, fib382, fib500, fib618 = calc_fibonacci(c5, offset, 40)
+    pattern_name, pattern_dir = detect_candle_pattern(c1)
+
+    dir_5m = "NEUTRAL"
+    if dir_5m_base == "BUY" and price > vwap and rsi7 <= 72:
+        dir_5m = "BUY"
+    elif dir_5m_base == "SELL" and price < vwap and rsi7 >= 28:
+        dir_5m = "SELL"
+
+    res_15m = max(c["h"] for c in c15[-16:]) - offset
+    sup_15m = min(c["l"] for c in c15[-16:]) - offset
+    fib_low = min(fib500, fib618)
+    fib_high = max(fib500, fib618)
+
+    buy_bounce_low = min(fib_low, sup_15m)
+    buy_bounce_high = max(fib_high, vwap) if vwap < res_15m else fib_high
+    buy_breakout = max(res_15m, vwap)
+
+    sell_bounce_low = min(fib_low, vwap) if vwap > sup_15m else fib_low
+    sell_bounce_high = max(fib_high, res_15m)
+    sell_breakout = min(sup_15m, vwap)
+
+    if dir_1h == "BUY" and dir_15m == "BUY":
+        entry_guide = (
+            f"🟢 خطة الدخول (الاتجاه الكبير صاعد):\n"
+            f"• دخول ارتداد (شراء): لو شمعة 5m أو 15m قفلت خضراء داخل منطقة ${buy_bounce_low:,.2f} - ${buy_bounce_high:,.2f}\n"
+            f"• دخول اختراق (شراء): لو شمعة 15m قفلت كاملة فوق ${buy_breakout:,.2f}"
         )
-    elif m5_trend == "DOWN" and m1_ema9 < m1_ema21 and m1_rsi > 32 and (candle_dir == "BEARISH" or fut_price < m1_ema9):
-        sl, tp = price + stop_dist, price - (stop_dist * 2.0)
-        signal = (
-            f"🔴 إشارة بيع (توافق 5m + 1m)\n"
-            f"الدخول: {price:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n"
-            f"🛡️ الحجم الآمن ({RISK_PCT}%): {ounces:.2f} أونصة ({lots:.3f} لوت)"
+    elif dir_1h == "SELL" and dir_15m == "SELL":
+        entry_guide = (
+            f"🔴 خطة الدخول (الاتجاه الكبير هابط):\n"
+            f"• دخول ارتداد (بيع): لو شمعة 5m أو 15m قفلت حمراء داخل منطقة ${sell_bounce_low:,.2f} - ${sell_bounce_high:,.2f}\n"
+            f"• دخول كسر (بيع): لو شمعة 15m قفلت كاملة تحت ${sell_breakout:,.2f}"
         )
     else:
-        signal = "⏳ انتظار: السعر بين المناطق ولم يتأكد التقاطع على الفريمين"
+        entry_guide = (
+            f"🟡 خطة الدخول (الفريمات متضاربة - انتظر إغلاق مؤكد):\n"
+            f"• للشراء: انتظر إغلاق شمعة 15m فوق ${buy_breakout:,.2f}\n"
+            f"• للبيع: انتظر إغلاق شمعة 15m تحت ${sell_breakout:,.2f}"
+        )
+
+    sl_dist = max(atr * 1.5, 2.5)
+    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY":
+        signal = "🟢 إشارة شراء مؤكدة 4/4 (BUY)"
+        sl = price - sl_dist
+        tp1 = price + (sl_dist * 1.5)
+        tp2 = price + (sl_dist * 2.5)
+        levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
+    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL":
+        signal = "🔴 إشارة بيع مؤكدة 4/4 (SELL)"
+        sl = price + sl_dist
+        tp1 = price - (sl_dist * 1.5)
+        tp2 = price - (sl_dist * 2.5)
+        levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
+    else:
+        signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات وإغلاق الشمعة"
+        levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب منطقة إغلاق الشمعة بالأعلى."
+
+    time_str, session_txt = get_egypt_session()
+    news_txt = check_news_alert()
 
     msg = (
-        f"⚡ تقرير الذهب الفوري ({time_str} مصر | 5m + 1m)\n"
-        f"{price_label}: {price:.2f} | ATR(1m): {atr1:.2f}\n"
-        f"فريم 5m: {m5_trend} (RSI: {m5_rsi}) | فريم 1m: {candle_name} (RSI: {m1_rsi})\n"
-        f"الجلسة: {session_name}\n"
-        f"{news_note}\n\n"
-        f"📍 منطقة الشراء: {buy_zone}\n"
-        f"📍 منطقة البيع: {sell_zone}\n\n"
-        f"{signal}"
+        f"🪙 تحليل الذهب الشامل (XAU/USD) | {time_str}\n"
+        f"💰 السعر الحالي: ${price:,.2f} ({price_note})\n"
+        f"📢 القرار: {signal}\n\n"
+        f"🔭 تأكيد الفريمات (MTF):\n"
+        f"• فريم الساعة (1H): {lbl_1h} (RSI: {rsi_1h:.0f})\n"
+        f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
+        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
+        f"• شمعة 1 دقيقة (1m): {pattern_name}\n\n"
+        f"📐 مستويات فيبوناتشي (5m):\n"
+        f"• 38.2%: ${fib382:,.2f} | 50%: ${fib500:,.2f} | 61.8%: ${fib618:,.2f}\n\n"
+        f"{entry_guide}\n\n"
+        f"{levels_txt}\n\n"
+        f"🕒 الجلسة: {session_txt}\n"
+        f"{news_txt}\n"
+        f"⚠️ للتعليم والحساب التجريبي (Demo) فقط - إدارة رأس المال 1%."
     )
-
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = urllib.parse.urlencode({"chat_id": MY_CHAT_ID, "text": msg}).encode("utf-8")
-    urllib.request.urlopen(urllib.request.Request(url, data=payload), timeout=10)
+    send_telegram(msg)
 
 if __name__ == "__main__":
-    run_once()
+    run_bot()
+            
