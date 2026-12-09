@@ -6,8 +6,9 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
-MY_CHAT_ID = os.environ["MY_CHAT_ID"].strip()
+TELEGRAM_TOKEN = "".join(os.environ["TELEGRAM_TOKEN"].split())
+MY_CHAT_ID = "".join(os.environ["MY_CHAT_ID"].split())
+
 ACCOUNT_BALANCE = 1000
 RISK_PCT = 1.0
 
