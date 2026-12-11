@@ -285,12 +285,11 @@ def run_bot():
     c1h = fetch_gold_ohlc("5d", "1h")
     c15 = fetch_gold_ohlc("2d", "15m")
     c5 = fetch_gold_ohlc("1d", "5m")
-    c1 = fetch_gold_ohlc("1d", "1m")
-    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25 or len(c1) < 10:
+    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25:
         send_telegram("⚠️ البيانات غير كافية للتحليل حالياً.")
         return
 
-    fut_price = c1[-1]["c"]
+    fut_price = c5[-1]["c"]
     spot_price = fetch_spot_gold()
     if spot_price:
         offset = fut_price - spot_price
@@ -307,7 +306,7 @@ def run_bot():
 
     vwap = calc_vwap(c5) - offset
     atr = calc_atr(c5, 14)
-    pattern_name, pattern_dir = detect_candle_pattern(c1)
+    pattern_name, pattern_dir = detect_candle_pattern(c5)
     bos_txt, bos_dir, chart_pat_txt, chart_dir = detect_chart_patterns(c5, price, offset, atr)
 
     dir_5m = "NEUTRAL"
@@ -387,7 +386,7 @@ def run_bot():
         f"• فريم الساعة (1H): {lbl_1h} (RSI: {rsi_1h:.0f})\n"
         f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
         f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
-        f"• شمعة 1 دقيقة (1m): {pattern_name}\n\n"
+        f"• شمعة 5 دقائق (5m): {pattern_name}\n\n"
         f"🏛️ الهيكل والنماذج (Chart Patterns):\n"
         f"• هيكل السوق: {bos_txt}\n"
         f"• النماذج الكلاسيكية: {chart_pat_txt}\n\n"
