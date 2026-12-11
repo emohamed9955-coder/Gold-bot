@@ -116,24 +116,6 @@ def analyze_timeframe(candles, offset=0.0):
         return "SELL", "🔴 هابط", ema9, ema21, rsi7
     return "NEUTRAL", "🟡 عرضي", ema9, ema21, rsi7
 
-def detect_candle_pattern(candles):
-    if len(candles) < 2:
-        return "لا يوجد نموذج", "NEUTRAL"
-    prev = candles[-2]
-    curr = candles[-1]
-    body = abs(curr["c"] - curr["o"])
-    upper_wick = curr["h"] - max(curr["o"], curr["c"])
-    lower_wick = min(curr["o"], curr["c"]) - curr["l"]
-    if curr["c"] > curr["o"] and prev["c"] < prev["o"] and curr["c"] >= prev["o"] and curr["o"] <= prev["c"]:
-        return "Bullish Engulfing (ابتلاع شرائي)", "BUY"
-    if curr["c"] < curr["o"] and prev["c"] > prev["o"] and curr["c"] <= prev["o"] and curr["o"] >= prev["c"]:
-        return "Bearish Engulfing (ابتلاع بيعي)", "SELL"
-    if body > 0 and lower_wick >= (body * 2.0) and upper_wick <= (body * 0.5):
-        return "Hammer (مطرقة صاعدة)", "BUY"
-    if body > 0 and upper_wick >= (body * 2.0) and lower_wick <= (body * 0.5):
-        return "Shooting Star (شهاب هابط)", "SELL"
-    return "لا يوجد نموذج مؤكد", "NEUTRAL"
-
 def analyze_structure_and_patterns(candles, price, offset=0.0, atr=2.0):
     window = candles[-70:] if len(candles) >= 70 else candles
     swing_highs, swing_lows = [], []
@@ -244,12 +226,11 @@ def run_bot():
     c1h = fetch_gold_ohlc("5d", "1h")
     c15 = fetch_gold_ohlc("2d", "15m")
     c5 = fetch_gold_ohlc("1d", "5m")
-    c1 = fetch_gold_ohlc("1d", "1m")
-    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25 or len(c1) < 10:
+    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25:
         send_telegram("⚠️ البيانات غير كافية للتحليل حالياً.")
         return
 
-    fut_price = c1[-1]["c"]
+    fut_price = c5[-1]["c"]
     spot_price = fetch_spot_gold()
     if spot_price:
         offset = fut_price - spot_price
@@ -267,7 +248,6 @@ def run_bot():
     vwap = calc_vwap(c5) - offset
     atr = calc_atr(c5, 14)
     s_high, s_low, fib382, fib500, fib618 = calc_fibonacci(c5, offset, 40)
-    pattern_name, pattern_dir = detect_candle_pattern(c1)
     bos_txt, bos_dir, chart_pat_txt, chart_dir = analyze_structure_and_patterns(c5, price, offset, atr)
 
     dir_5m = "NEUTRAL"
@@ -312,34 +292,33 @@ def run_bot():
     struct_ok_buy = (bos_dir == "BUY" or chart_dir == "BUY")
     struct_ok_sell = (bos_dir == "SELL" or chart_dir == "SELL")
 
-    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY" and struct_ok_buy:
-        signal = "🟢 إشارة شراء مؤكدة 5/5 (BUY)"
+    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and struct_ok_buy:
+        signal = "🟢 إشارة شراء مؤكدة 3/3 (BUY)"
         sl = price - sl_dist
         tp1 = price + (sl_dist * 1.5)
         tp2 = price + (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
-    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL" and struct_ok_sell:
-        signal = "🔴 إشارة بيع مؤكدة 5/5 (SELL)"
+    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and struct_ok_sell:
+        signal = "🔴 إشارة بيع مؤكدة 3/3 (SELL)"
         sl = price + sl_dist
         tp1 = price - (sl_dist * 1.5)
         tp2 = price - (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
     else:
         signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات والهيكل"
-        levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب منطقة إغلاق الشمعة بالأعلى."
+        levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب إغلاق الشمعة."
 
     time_str, session_txt = get_egypt_session()
     news_txt = check_news_alert()
 
     msg = (
-        f"🪙 تحليل الذهب الشامل (XAU/USD) | {time_str}\n"
+        f"🪙 تحليل الذهب المركز (XAU/USD) | {time_str}\n"
         f"💰 السعر الحالي: ${price:,.2f} ({price_note})\n"
         f"📢 القرار: {signal}\n\n"
         f"🔭 تأكيد الفريمات (MTF):\n"
         f"• فريم الساعة (1H): {lbl_1h} (RSI: {rsi_1h:.0f})\n"
         f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
-        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
-        f"• شمعة 1 دقيقة (1m): {pattern_name}\n\n"
+        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n\n"
         f"🏛️ الهيكل والنماذج (Price Action):\n"
         f"• هيكل السوق: {bos_txt}\n"
         f"• النماذج: {chart_pat_txt}\n\n"
