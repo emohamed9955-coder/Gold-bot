@@ -1,4 +1,4 @@
-import json
+import os
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
@@ -60,16 +60,6 @@ def calc_rsi(closes, period=7):
         return 100.0
     rs = avg_gain / avg_loss
     return 100.0 - (100.0 / (1.0 + rs))
-
-def calc_macd(closes, fast=12, slow=26, signal=9):
-    if len(closes) < slow:
-        return 0, 0, 0
-    fast_ema = [calc_ema(closes[:i], fast) if i >= fast else closes[i-1] for i in range(1, len(closes)+1)]
-    slow_ema = [calc_ema(closes[:i], slow) if i >= slow else closes[i-1] for i in range(1, len(closes)+1)]
-    macd_line = [f - s for f, s in zip(fast_ema, slow_ema)]
-    signal_line = [calc_ema(macd_line[:i], signal) if i >= signal else macd_line[i-1] for i in range(1, len(macd_line)+1)]
-    histogram = [m - s for m, s in zip(macd_line, signal_line)]
-    return macd_line[-1], signal_line[-1], histogram[-1]
 
 def calc_atr(candles, period=14):
     if len(candles) < 2:
@@ -163,16 +153,18 @@ def run_bot():
 
     vwap = calc_vwap(c5) - offset
     atr = calc_atr(c5, 14)
-    closes_5m = [c["c"] - offset for c in c5]
-    macd_line, signal_line, macd_hist = calc_macd(closes_5m)
 
+    # تحليل شمعة اليوم السابق (القمة والقاع وخط المنتصف)
     prev_day = c_daily[-2]
     day_high = prev_day["h"] - offset
     day_low = prev_day["l"] - offset
     mid_50 = (day_high + day_low) / 2.0
 
+    # فحص سحب السيولة (Liquidity Sweep) عند خط المنتصف
     curr_c5 = c5[-1]
     prev_c5 = c5[-2]
+    
+    # تحويل أسعار الـ 5 دقائق للـ Spot
     curr_low = curr_c5["l"] - offset
     curr_high = curr_c5["h"] - offset
     prev_low = prev_c5["l"] - offset
@@ -181,42 +173,43 @@ def run_bot():
     sweep_signal = "لا يوجد سحب سيولة"
     sweep_type = None
 
+    # شرط سحب السيولة للبيع (كسر القمة ثم الإغلاق تحتها)
     if prev_high < mid_50 and curr_high > mid_50 and price < mid_50:
         sweep_signal = f"⚡ سحب سيولة بيعي (كسر القمة والعودة أسفل خط المنتصف {mid_50:,.2f})"
         sweep_type = "SELL"
+    # شرط سحب السيولة للشراء (كسر القاع ثم الإغلاق فوقه)
     elif prev_low > mid_50 and curr_low < mid_50 and price > mid_50:
         sweep_signal = f"⚡ سحب سيولة شرائي (كسر القاع والعودة أعلى خط المنتصف {mid_50:,.2f})"
         sweep_type = "BUY"
 
     sl_dist = max(atr * 1.5, 2.0)
     
-    if sweep_type == "BUY" and dir_1h == "BUY" and dir_15m == "BUY" and macd_hist > 0:
-        signal = "🟢 إشارة شراء مؤكدة (دعم الماكد + سحب السيولة)"
+    # دمج سحب السيولة مع الترند العام
+    if sweep_type == "BUY" and dir_1h == "BUY" and dir_15m == "BUY":
+        signal = "🟢 إشارة شراء مؤكدة بناءً على سحب السيولة واختبار المنتصف"
         tp1 = price + (sl_dist * 1.5)
         tp2 = price + (sl_dist * 2.5)
         levels_txt = f"🛑 SL: ${price - sl_dist:,.2f}\n🎯 TP1: ${tp1:,.2f}\n🚀 TP2: ${tp2:,.2f}"
-    elif sweep_type == "SELL" and dir_1h == "SELL" and dir_15m == "SELL" and macd_hist < 0:
-        signal = "🔴 إشارة بيع مؤكدة (دعم الماكد + سحب السيولة)"
+    elif sweep_type == "SELL" and dir_1h == "SELL" and dir_15m == "SELL":
+        signal = "🔴 إشارة بيع مؤكدة بناءً على سحب السيولة واختبار المنتصف"
         tp1 = price - (sl_dist * 1.5)
         tp2 = price - (sl_dist * 2.5)
         levels_txt = f"🛑 SL: ${price + sl_dist:,.2f}\n🎯 TP1: ${tp1:,.2f}\n🚀 TP2: ${tp2:,.2f}"
     else:
-        signal = "🟡 انتظار (WAIT) - ننتظر تطابق زخم الماكد مع السعر"
-        levels_txt = "⏳ راقب إغلاق الشمعة القادمة لتمام الإشارة."
+        signal = "🟡 انتظار (WAIT) - نراقب التفاعل مع مستوى المنتصف"
+        levels_txt = "⏳ انتظر إشارة أو اختراق مؤكد لتأكيد الاتجاه."
 
     time_str, session_txt = get_egypt_session()
     news_txt = check_news_alert()
 
     msg = (
-        f"🪙 تحليل الذهب المتكامل (SMC + Fibo + MACD) | {time_str}\n"
+        f"🪙 تحليل الذهب المتقدم (SMC + Fibo) | {time_str}\n"
         f"💰 السعر الحالي: ${price:,.2f} ({price_note})\n"
         f"📢 القرار: {signal}\n\n"
         f"📐 فيبوناتشي اليوم السابق:\n"
         f"• القمة: ${day_high:,.2f} \vert{} القاع: ${day_low:,.2f}\n"
         f"• خط المنتصف (50%): ${mid_50:,.2f}\n\n"
         f"🔍 حالة السيولة:\n{sweep_signal}\n\n"
-        f"📊 الزخم (MACD Hist: {macd_hist:,.2f}):\n"
-        f"• خط الماكد: {macd_line:,.2f} | خط الإشارة: {signal_line:,.2f}\n\n"
         f"🔭 الاتجاه العام (الفريمات):\n"
         f"• الـساعة (1H): {lbl_1h} | 15m: {lbl_15m}\n"
         f"• 5m: {lbl_5m} | VWAP: ${vwap:,.2f}\n\n"
@@ -229,4 +222,4 @@ def run_bot():
 
 if __name__ == "__main__":
     run_bot()
-    
+        
