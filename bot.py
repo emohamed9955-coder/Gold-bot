@@ -93,18 +93,6 @@ def calc_vwap(candles):
         return total_pv / total_v
     return sum(typical_prices) / len(typical_prices)
 
-def calc_fibonacci(candles, offset=0.0, lookback=40):
-    window = candles[-lookback:] if len(candles) >= lookback else candles
-    swing_high = max(c["h"] for c in window) - offset
-    swing_low = min(c["l"] for c in window) - offset
-    diff = swing_high - swing_low
-    if diff <= 0:
-        return swing_high, swing_low, swing_high, swing_high, swing_high
-    fib_382 = swing_high - (diff * 0.382)
-    fib_500 = swing_high - (diff * 0.500)
-    fib_618 = swing_high - (diff * 0.618)
-    return swing_high, swing_low, fib_382, fib_500, fib_618
-
 def analyze_timeframe(candles, offset=0.0):
     closes = [c["c"] - offset for c in candles]
     ema9 = calc_ema(closes, 9)
@@ -115,24 +103,6 @@ def analyze_timeframe(candles, offset=0.0):
     elif ema9 < ema21 and rsi7 <= 55:
         return "SELL", "🔴 هابط", ema9, ema21, rsi7
     return "NEUTRAL", "🟡 عرضي", ema9, ema21, rsi7
-
-def detect_candle_pattern(candles):
-    if len(candles) < 2:
-        return "لا يوجد نموذج", "NEUTRAL"
-    prev = candles[-2]
-    curr = candles[-1]
-    body = abs(curr["c"] - curr["o"])
-    upper_wick = curr["h"] - max(curr["o"], curr["c"])
-    lower_wick = min(curr["o"], curr["c"]) - curr["l"]
-    if curr["c"] > curr["o"] and prev["c"] < prev["o"] and curr["c"] >= prev["o"] and curr["o"] <= prev["c"]:
-        return "Bullish Engulfing (ابتلاع شرائي)", "BUY"
-    if curr["c"] < curr["o"] and prev["c"] > prev["o"] and curr["c"] <= prev["o"] and curr["o"] >= prev["c"]:
-        return "Bearish Engulfing (ابتلاع بيعي)", "SELL"
-    if body > 0 and lower_wick >= (body * 2.0) and upper_wick <= (body * 0.5):
-        return "Hammer (مطرقة صاعدة)", "BUY"
-    if body > 0 and upper_wick >= (body * 2.0) and lower_wick <= (body * 0.5):
-        return "Shooting Star (شهاب هابط)", "SELL"
-    return "لا يوجد نموذج مؤكد", "NEUTRAL"
 
 def check_news_alert():
     try:
@@ -172,15 +142,16 @@ def send_telegram(text):
         return resp.read().decode("utf-8")
 
 def run_bot():
-    c1h = fetch_gold_ohlc("5d", "1h")
-    c15 = fetch_gold_ohlc("2d", "15m")
-    c5 = fetch_gold_ohlc("1d", "5m")
-    c1 = fetch_gold_ohlc("1d", "1m")
-    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25 or len(c1) < 10:
+    c1h = fetch_gold_ohlc("10d", "1h")
+    c15 = fetch_gold_ohlc("5d", "15m")
+    c5 = fetch_gold_ohlc("2d", "5m")
+    c_daily = fetch_gold_ohlc("5d", "1d")
+    
+    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25 or len(c_daily) < 2:
         send_telegram("⚠️ البيانات غير كافية للتحليل حالياً.")
         return
 
-    fut_price = c1[-1]["c"]
+    fut_price = c5[-1]["c"]
     spot_price = fetch_spot_gold()
     if spot_price:
         offset = fut_price - spot_price
@@ -197,8 +168,6 @@ def run_bot():
 
     vwap = calc_vwap(c5) - offset
     atr = calc_atr(c5, 14)
-    s_high, s_low, fib382, fib500, fib618 = calc_fibonacci(c5, offset, 40)
-    pattern_name, pattern_dir = detect_candle_pattern(c1)
 
     dir_5m = "NEUTRAL"
     if dir_5m_base == "BUY" and price > vwap and rsi7 <= 72:
@@ -206,77 +175,79 @@ def run_bot():
     elif dir_5m_base == "SELL" and price < vwap and rsi7 >= 28:
         dir_5m = "SELL"
 
+    # حساب فيبوناتشي على شمعة اليوم السابق فقط
+    prev_day = c_daily[-2]
+    day_high = prev_day["h"] - offset
+    day_low = prev_day["l"] - offset
+    day_mid = (day_high + day_low) / 2.0
+    diff = day_high - day_low
+
+    fib382 = day_high - (diff * 0.382)
+    fib500 = day_high - (diff * 0.500)
+    fib618 = day_high - (diff * 0.618)
+
+    # حساب مناطق الدخول والخروج بناءً على الفريمات اليومي و15 دقيقة
     res_15m = max(c["h"] for c in c15[-16:]) - offset
     sup_15m = min(c["l"] for c in c15[-16:]) - offset
-    fib_low = min(fib500, fib618)
-    fib_high = max(fib500, fib618)
-
-    buy_bounce_low = min(fib_low, sup_15m)
-    buy_bounce_high = max(fib_high, vwap) if vwap < res_15m else fib_high
-    buy_breakout = max(res_15m, vwap)
-
-    sell_bounce_low = min(fib_low, vwap) if vwap > sup_15m else fib_low
-    sell_bounce_high = max(fib_high, res_15m)
-    sell_breakout = min(sup_15m, vwap)
 
     if dir_1h == "BUY" and dir_15m == "BUY":
         entry_guide = (
-            f"🟢 خطة الدخول (الاتجاه الكبير صاعد):\n"
-            f"• دخول ارتداد (شراء): لو شمعة 5m أو 15m قفلت خضراء داخل منطقة ${buy_bounce_low:,.2f} - ${buy_bounce_high:,.2f}\n"
-            f"• دخول اختراق (شراء): لو شمعة 15m قفلت كاملة فوق ${buy_breakout:,.2f}"
+            f"🟢 خطة الدخول (التجاه العام صاعد):\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${fib500:,.2f}) و 61.8% (${fib618:,.2f})\n"
+            f"• اختراق الشراء: انتظر إغلاق شمعة 15m أو 1h فوق مقاومة ${res_15m:,.2f}"
         )
     elif dir_1h == "SELL" and dir_15m == "SELL":
         entry_guide = (
-            f"🔴 خطة الدخول (الاتجاه الكبير هابط):\n"
-            f"• دخول ارتداد (بيع): لو شمعة 5m أو 15m قفلت حمراء داخل منطقة ${sell_bounce_low:,.2f} - ${sell_bounce_high:,.2f}\n"
-            f"• دخول كسر (بيع): لو شمعة 15m قفلت كاملة تحت ${sell_breakout:,.2f}"
+            f"🔴 خطة الدخول (التجاه العام هابط):\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${fib500:,.2f}) و 61.8% (${fib618:,.2f})\n"
+            f"• كسر البيع: انتظر إغلاق شمعة 15m أو 1h تحت دعم ${sup_15m:,.2f}"
         )
     else:
         entry_guide = (
-            f"🟡 خطة الدخول (الفريمات متضاربة - انتظر إغلاق مؤكد):\n"
-            f"• للشراء: انتظر إغلاق شمعة 15m فوق ${buy_breakout:,.2f}\n"
-            f"• للبيع: انتظر إغلاق شمعة 15m تحت ${sell_breakout:,.2f}"
+            f"🟡 خطة الدخول (حركة عرضية بين الفريمات):\n"
+            f"• التزم بمناطق فيبوناتشي: الشراء عند الدعم (${fib618:,.2f})، والبيع عند المقاومة (${fib382:,.2f})"
         )
 
-    sl_dist = max(atr * 1.5, 2.5)
-    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY":
-        signal = "🟢 إشارة شراء مؤكدة 4/4 (BUY)"
+    sl_dist = max(atr * 1.5, 2.0)
+    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY":
+        signal = "🟢 إشارة دخول شراء (BUY على فريم 5m)"
         sl = price - sl_dist
         tp1 = price + (sl_dist * 1.5)
         tp2 = price + (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
-    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL":
-        signal = "🔴 إشارة بيع مؤكدة 4/4 (SELL)"
+    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL":
+        signal = "🔴 إشارة دخول بيع (SELL على فريم 5m)"
         sl = price + sl_dist
         tp1 = price - (sl_dist * 1.5)
         tp2 = price - (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
     else:
-        signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات وإغلاق الشمعة"
-        levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب منطقة إغلاق الشمعة بالأعلى."
+        signal = "🟡 انتظار (WAIT) - الفريمات لم تتطابق بعد"
+        levels_txt = "⏳ راقب إغلاق الشمعة القادمة عند مناطق الفيبوناتشي المحددة."
 
     time_str, session_txt = get_egypt_session()
     news_txt = check_news_alert()
 
     msg = (
-        f"🪙 تحليل الذهب الشامل (XAU/USD) | {time_str}\n"
+        f"🪙 تحليل الذهب المتوافق (XAU/USD) | {time_str}\n"
         f"💰 السعر الحالي: ${price:,.2f} ({price_note})\n"
         f"📢 القرار: {signal}\n\n"
-        f"🔭 تأكيد الفريمات (MTF):\n"
+        f"🔭 تأكيد الفريمات:\n"
         f"• فريم الساعة (1H): {lbl_1h} (RSI: {rsi_1h:.0f})\n"
         f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
-        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
-        f"• شمعة 1 دقيقة (1m): {pattern_name}\n\n"
-        f"📐 مستويات فيبوناتشي (5m):\n"
+        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n\n"
+        f"📐 فيبوناتشي اليوم السابق (Daily High-Low):\n"
+        f"• القمة السابقة: ${day_high:,.2f} | القاع السابق: ${day_low:,.2f}\n"
+        f"• المنتصف (0.50): ${day_mid:,.2f}\n"
         f"• 38.2%: ${fib382:,.2f} | 50%: ${fib500:,.2f} | 61.8%: ${fib618:,.2f}\n\n"
         f"{entry_guide}\n\n"
         f"{levels_txt}\n\n"
         f"🕒 الجلسة: {session_txt}\n"
         f"{news_txt}\n"
-        f"⚠️ للتعليم والحساب التجريبي (Demo) فقط - إدارة رأس المال 1%."
+        f"⚠️ للحساب التجريبي (Demo) فقط - إدارة رأس المال 1%."
     )
     send_telegram(msg)
 
 if __name__ == "__main__":
     run_bot()
-            
+    
