@@ -54,7 +54,7 @@ def calc_ema(values, period):
         ema = (v * k) + (ema * (1 - k))
     return ema
 
-def calc_rsi(closes, period=7):
+def calc_rsi(closes, period=14):
     if len(closes) <= period:
         return 50.0
     gains, losses = [], []
@@ -62,8 +62,11 @@ def calc_rsi(closes, period=7):
         diff = closes[i] - closes[i - 1]
         gains.append(max(diff, 0.0))
         losses.append(max(-diff, 0.0))
-    avg_gain = sum(gains[-period:]) / period
-    avg_loss = sum(losses[-period:]) / period
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(gains)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
     if avg_loss == 0:
         return 100.0
     rs = avg_gain / avg_loss
@@ -93,30 +96,42 @@ def calc_vwap(candles):
         return total_pv / total_v
     return sum(typical_prices) / len(typical_prices)
 
-def calc_fibonacci(candles, offset=0.0, lookback=40):
-    window = candles[-lookback:] if len(candles) >= lookback else candles
-    swing_high = max(c["h"] for c in window) - offset
-    swing_low = min(c["l"] for c in window) - offset
-    diff = swing_high - swing_low
+def calc_fib_levels(high, low):
+    diff = high - low
     if diff <= 0:
-        return swing_high, swing_low, swing_high, swing_high, swing_high
-    fib_382 = swing_high - (diff * 0.382)
-    fib_500 = swing_high - (diff * 0.500)
-    fib_618 = swing_high - (diff * 0.618)
-    return swing_high, swing_low, fib_382, fib_500, fib_618
+        return high, high, high
+    return high - (diff * 0.382), high - (diff * 0.500), high - (diff * 0.618)
 
 def analyze_timeframe(candles, offset=0.0):
     closes = [c["c"] - offset for c in candles]
     ema9 = calc_ema(closes, 9)
     ema21 = calc_ema(closes, 21)
-    rsi7 = calc_rsi(closes, 7)
-    if ema9 > ema21 and rsi7 >= 45:
-        return "BUY", "🟢 صاعد", ema9, ema21, rsi7
-    elif ema9 < ema21 and rsi7 <= 55:
-        return "SELL", "🔴 هابط", ema9, ema21, rsi7
-    return "NEUTRAL", "🟡 عرضي", ema9, ema21, rsi7
+    rsi = calc_rsi(closes, 14)
+    if ema9 > ema21 and rsi >= 45:
+        return "BUY", "🟢 صاعد", ema9, ema21, rsi
+    elif ema9 < ema21 and rsi <= 55:
+        return "SELL", "🔴 هابط", ema9, ema21, rsi
+    return "NEUTRAL", "🟡 عرضي", ema9, ema21, rsi
 
-def analyze_structure_and_patterns(candles, price, offset=0.0, atr=2.0):
+def detect_candle_pattern(candles):
+    if len(candles) < 2:
+        return "لا يوجد نموذج", "NEUTRAL"
+    prev = candles[-2]
+    curr = candles[-1]
+    body = abs(curr["c"] - curr["o"])
+    upper_wick = curr["h"] - max(curr["o"], curr["c"])
+    lower_wick = min(curr["o"], curr["c"]) - curr["l"]
+    if curr["c"] > curr["o"] and prev["c"] < prev["o"] and curr["c"] >= prev["o"] and curr["o"] <= prev["c"]:
+        return "Bullish Engulfing (ابتلاع شرائي)", "BUY"
+    if curr["c"] < curr["o"] and prev["c"] > prev["o"] and curr["c"] <= prev["o"] and curr["o"] >= prev["c"]:
+        return "Bearish Engulfing (ابتلاع بيعي)", "SELL"
+    if body > 0 and lower_wick >= (body * 2.0) and upper_wick <= (body * 0.5):
+        return "Hammer (مطرقة صاعدة)", "BUY"
+    if body > 0 and upper_wick >= (body * 2.0) and lower_wick <= (body * 0.5):
+        return "Shooting Star (شهاب هابط)", "SELL"
+    return "لا يوجد نموذج مؤكد", "NEUTRAL"
+
+def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
     window = candles[-70:] if len(candles) >= 70 else candles
     swing_highs, swing_lows = [], []
     for i in range(2, len(window) - 2):
@@ -130,10 +145,8 @@ def analyze_structure_and_patterns(candles, price, offset=0.0, atr=2.0):
     bos_txt = "هيكل متوازن (بدون كسر واضح)"
     bos_dir = "NEUTRAL"
     if len(swing_highs) >= 2 and len(swing_lows) >= 2:
-        h1_idx, h1 = swing_highs[-2]
-        h2_idx, h2 = swing_highs[-1]
-        l1_idx, l1 = swing_lows[-2]
-        l2_idx, l2 = swing_lows[-1]
+        h1, h2 = swing_highs[-2][1], swing_highs[-1][1]
+        l1, l2 = swing_lows[-2][1], swing_lows[-1][1]
         if h2 < h1 and price > h2:
             bos_txt = f"🟢 كسر هيكل صاعد (BOS) فوق ${h2:,.2f}"
             bos_dir = "BUY"
@@ -148,42 +161,87 @@ def analyze_structure_and_patterns(candles, price, offset=0.0, atr=2.0):
             bos_dir = "SELL"
 
     tol = max(atr * 0.7, 1.5)
-    chart_pat_txt = "لا يوجد نموذج كلاسيكي مكتمل"
-    chart_dir = "NEUTRAL"
+    pat_txt = "لا يوجد نموذج كلاسيكي مكتمل حالياً"
+    pat_dir = "NEUTRAL"
 
-    if len(swing_highs) >= 2:
+    if len(swing_highs) >= 3:
+        (i1, s1), (i2, head), (i3, s2) = swing_highs[-3], swing_highs[-2], swing_highs[-1]
+        if head > s1 + tol and head > s2 + tol and abs(s1 - s2) <= tol * 1.5:
+            neck = min((window[k]["l"] - offset) for k in range(i1, i3 + 1))
+            if price < neck:
+                pat_txt = f"🔴 رأس وكتفين + كسر خط العنق (${neck:,.2f})"
+                pat_dir = "SELL"
+            else:
+                pat_txt = f"⚠️ رأس وكتفين قيد التكوّن (كسر البيع تحت ${neck:,.2f})"
+
+    if pat_dir == "NEUTRAL" and len(swing_lows) >= 3:
+        (i1, s1), (i2, head), (i3, s2) = swing_lows[-3], swing_lows[-2], swing_lows[-1]
+        if head < s1 - tol and head < s2 - tol and abs(s1 - s2) <= tol * 1.5:
+            neck = max((window[k]["h"] - offset) for k in range(i1, i3 + 1))
+            if price > neck:
+                pat_txt = f"🟢 رأس وكتفين مقلوب + اختراق خط العنق (${neck:,.2f})"
+                pat_dir = "BUY"
+            else:
+                pat_txt = f"⚠️ رأس وكتفين مقلوب قيد التكوّن (اختراق الشراء فوق ${neck:,.2f})"
+
+    if pat_dir == "NEUTRAL" and len(swing_highs) >= 2:
         i1, p1 = swing_highs[-2]
         i2, p2 = swing_highs[-1]
         if abs(p1 - p2) <= tol and i2 - i1 >= 4:
-            neckline = min((window[k]["l"] - offset) for k in range(i1, i2 + 1))
-            if price < neckline:
-                chart_pat_txt = f"🔴 قمة مزدوجة + كسر خط العنق (${neckline:,.2f})"
-                chart_dir = "SELL"
+            neck = min((window[k]["l"] - offset) for k in range(i1, i2 + 1))
+            if price < neck:
+                pat_txt = f"🔴 قمة مزدوجة + كسر خط العنق (${neck:,.2f})"
+                pat_dir = "SELL"
             else:
-                chart_pat_txt = f"⚠️ قمة مزدوجة قيد التكوّن (خط العنق: ${neckline:,.2f})"
+                pat_txt = f"⚠️ قمة مزدوجة قيد التكوّن (خط العنق: ${neck:,.2f})"
 
-    if chart_dir == "NEUTRAL" and len(swing_lows) >= 2:
+    if pat_dir == "NEUTRAL" and len(swing_lows) >= 2:
         i1, p1 = swing_lows[-2]
         i2, p2 = swing_lows[-1]
         if abs(p1 - p2) <= tol and i2 - i1 >= 4:
-            neckline = max((window[k]["h"] - offset) for k in range(i1, i2 + 1))
-            if price > neckline:
-                chart_pat_txt = f"🟢 قاع مزدوج + كسر خط العنق (${neckline:,.2f})"
-                chart_dir = "BUY"
+            neck = max((window[k]["h"] - offset) for k in range(i1, i2 + 1))
+            if price > neck:
+                pat_txt = f"🟢 قاع مزدوج + كسر خط العنق (${neck:,.2f})"
+                pat_dir = "BUY"
             else:
-                chart_pat_txt = f"⚠️ قاع مزدوج قيد التكوّن (خط العنق: ${neckline:,.2f})"
+                pat_txt = f"⚠️ قاع مزدوج قيد التكوّن (خط العنق: ${neck:,.2f})"
 
-    if chart_dir == "NEUTRAL" and swing_highs and swing_lows:
-        last_h = swing_highs[-1][1]
-        last_l = swing_lows[-1][1]
-        if abs(price - last_h) <= tol and window[-1]["c"] - offset > last_h - (tol * 0.3):
-            chart_pat_txt = f"🔄 إعادة اختبار مقاومة مخترقة (${last_h:,.2f})"
-            chart_dir = "BUY"
-        elif abs(price - last_l) <= tol and window[-1]["c"] - offset < last_l + (tol * 0.3):
-            chart_pat_txt = f"🔄 إعادة اختبار دعم مكسور (${last_l:,.2f})"
-            chart_dir = "SELL"
+    if pat_dir == "NEUTRAL" and len(swing_highs) >= 2 and len(swing_lows) >= 2:
+        h1, h2 = swing_highs[-2][1], swing_highs[-1][1]
+        l1, l2 = swing_lows[-2][1], swing_lows[-1][1]
+        if abs(h1 - h2) <= tol and l2 > l1 + tol:
+            if price > max(h1, h2):
+                pat_txt = f"🟢 مثلث صاعد + اختراق المقاومة (${max(h1, h2):,.2f})"
+                pat_dir = "BUY"
+            else:
+                pat_txt = f"📐 مثلث صاعد (ننتظر إغلاق فوق ${max(h1, h2):,.2f})"
+        elif abs(l1 - l2) <= tol and h2 < h1 - tol:
+            if price < min(l1, l2):
+                pat_txt = f"🔴 مثلث هابط + كسر الدعم (${min(l1, l2):,.2f})"
+                pat_dir = "SELL"
+            else:
+                pat_txt = f"📐 مثلث هابط (ننتظر إغلاق تحت ${min(l1, l2):,.2f})"
+        elif h2 < h1 - tol and l2 > l1 + tol:
+            pat_txt = f"📐 مثلث متماثل (نطاق ${l2:,.2f} - ${h2:,.2f})"
 
-    return bos_txt, bos_dir, chart_pat_txt, chart_dir
+    if pat_dir == "NEUTRAL" and len(window) >= 20:
+        pole_move = (window[-10]["c"] - offset) - (window[-20]["c"] - offset)
+        flag_high = max(c["h"] - offset for c in window[-10:-1])
+        flag_low = min(c["l"] - offset for c in window[-10:-1])
+        if pole_move > atr * 2.5 and (flag_high - flag_low) < pole_move * 0.6:
+            if price > flag_high:
+                pat_txt = f"🟢 علم صاعد (Bull Flag) + اختراق (${flag_high:,.2f})"
+                pat_dir = "BUY"
+            else:
+                pat_txt = f"🚩 علم صاعد قيد التكوّن (شراء لو أغلق فوق ${flag_high:,.2f})"
+        elif pole_move < -atr * 2.5 and (flag_high - flag_low) < abs(pole_move) * 0.6:
+            if price < flag_low:
+                pat_txt = f"🔴 علم هابط (Bear Flag) + كسر (${flag_low:,.2f})"
+                pat_dir = "SELL"
+            else:
+                pat_txt = f"🚩 علم هابط قيد التكوّن (بيع لو أغلق تحت ${flag_low:,.2f})"
+
+    return bos_txt, bos_dir, pat_txt, pat_dir
 
 def check_news_alert():
     try:
@@ -223,14 +281,16 @@ def send_telegram(text):
         return resp.read().decode("utf-8")
 
 def run_bot():
+    c1d = fetch_gold_ohlc("5d", "1d")
     c1h = fetch_gold_ohlc("5d", "1h")
     c15 = fetch_gold_ohlc("2d", "15m")
     c5 = fetch_gold_ohlc("1d", "5m")
-    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25:
+    c1 = fetch_gold_ohlc("1d", "1m")
+    if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25 or len(c1) < 10:
         send_telegram("⚠️ البيانات غير كافية للتحليل حالياً.")
         return
 
-    fut_price = c5[-1]["c"]
+    fut_price = c1[-1]["c"]
     spot_price = fetch_spot_gold()
     if spot_price:
         offset = fut_price - spot_price
@@ -243,70 +303,78 @@ def run_bot():
 
     dir_1h, lbl_1h, _, _, rsi_1h = analyze_timeframe(c1h, offset)
     dir_15m, lbl_15m, _, _, rsi_15m = analyze_timeframe(c15, offset)
-    dir_5m_base, lbl_5m, ema9, ema21, rsi7 = analyze_timeframe(c5, offset)
+    dir_5m_base, lbl_5m, _, _, rsi_5m = analyze_timeframe(c5, offset)
 
     vwap = calc_vwap(c5) - offset
     atr = calc_atr(c5, 14)
-    s_high, s_low, fib382, fib500, fib618 = calc_fibonacci(c5, offset, 40)
-    bos_txt, bos_dir, chart_pat_txt, chart_dir = analyze_structure_and_patterns(c5, price, offset, atr)
+    pattern_name, pattern_dir = detect_candle_pattern(c1)
+    bos_txt, bos_dir, chart_pat_txt, chart_dir = detect_chart_patterns(c5, price, offset, atr)
 
     dir_5m = "NEUTRAL"
-    if dir_5m_base == "BUY" and price > vwap and rsi7 <= 72:
+    if dir_5m_base == "BUY" and price > vwap and rsi_5m <= 72:
         dir_5m = "BUY"
-    elif dir_5m_base == "SELL" and price < vwap and rsi7 >= 28:
+    elif dir_5m_base == "SELL" and price < vwap and rsi_5m >= 28:
         dir_5m = "SELL"
+
+    if len(c1d) >= 2:
+        prev_day = c1d[-2]
+        d_high = prev_day["h"] - offset
+        d_low = prev_day["l"] - offset
+    else:
+        d_high = max(c["h"] for c in c5[-40:]) - offset
+        d_low = min(c["l"] for c in c5[-40:]) - offset
+    d_fib382, d_fib500, d_fib618 = calc_fib_levels(d_high, d_low)
+
+    m5_high = max(c["h"] for c in c5[-40:]) - offset
+    m5_low = min(c["l"] for c in c5[-40:]) - offset
+    m5_382, m5_500, m5_618 = calc_fib_levels(m5_high, m5_low)
 
     res_15m = max(c["h"] for c in c15[-16:]) - offset
     sup_15m = min(c["l"] for c in c15[-16:]) - offset
-    fib_low = min(fib500, fib618)
-    fib_high = max(fib500, fib618)
-
-    buy_bounce_low = min(fib_low, sup_15m)
-    buy_bounce_high = max(fib_high, vwap) if vwap < res_15m else fib_high
-    buy_breakout = max(res_15m, vwap)
-
-    sell_bounce_low = min(fib_low, vwap) if vwap > sup_15m else fib_low
-    sell_bounce_high = max(fib_high, res_15m)
-    sell_breakout = min(sup_15m, vwap)
+    zone_low = min(m5_500, m5_618)
+    zone_high = max(m5_500, m5_618)
 
     if dir_1h == "BUY" and dir_15m == "BUY":
         entry_guide = (
-            f"🟢 خطة الدخول (الاتجاه الكبير صاعد):\n"
-            f"• دخول ارتداد (شراء): لو شمعة 5m أو 15m قفلت خضراء داخل منطقة ${buy_bounce_low:,.2f} - ${buy_bounce_high:,.2f}\n"
-            f"• دخول اختراق (شراء): لو شمعة 15m قفلت كاملة فوق ${buy_breakout:,.2f}"
+            f"🟢 خطة الدخول (الاتجاه العام صاعد):\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${m5_500:,.2f}) و 61.8% (${m5_618:,.2f})\n"
+            f"• انتظار إغلاق الشمعة: استنى إغلاق شمعة 5m أو 15m خضراء داخل (${zone_low:,.2f} - ${zone_high:,.2f}) أو فوق VWAP (${vwap:,.2f})\n"
+            f"• اختراق الشراء: لو شمعة 15m قفلت فوق مقاومة ${res_15m:,.2f}"
         )
     elif dir_1h == "SELL" and dir_15m == "SELL":
         entry_guide = (
-            f"🔴 خطة الدخول (الاتجاه الكبير هابط):\n"
-            f"• دخول ارتداد (بيع): لو شمعة 5m أو 15m قفلت حمراء داخل منطقة ${sell_bounce_low:,.2f} - ${sell_bounce_high:,.2f}\n"
-            f"• دخول كسر (بيع): لو شمعة 15m قفلت كاملة تحت ${sell_breakout:,.2f}"
+            f"🔴 خطة الدخول (الاتجاه العام هابط):\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${m5_500:,.2f}) و 61.8% (${m5_618:,.2f})\n"
+            f"• انتظار إغلاق الشمعة: استنى إغلاق شمعة 5m أو 15m حمراء داخل (${zone_low:,.2f} - ${zone_high:,.2f}) أو تحت VWAP (${vwap:,.2f})\n"
+            f"• كسر البيع: لو شمعة 15m قفلت تحت دعم ${sup_15m:,.2f}"
         )
     else:
         entry_guide = (
             f"🟡 خطة الدخول (الفريمات متضاربة - انتظر إغلاق مؤكد):\n"
-            f"• للشراء: انتظر إغلاق شمعة 15m فوق ${buy_breakout:,.2f}\n"
-            f"• للبيع: انتظر إغلاق شمعة 15m تحت ${sell_breakout:,.2f}"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${m5_500:,.2f}) و 61.8% (${m5_618:,.2f})\n"
+            f"• للشراء: انتظر إغلاق شمعة 15m فوق ${res_15m:,.2f}\n"
+            f"• للبيع: انتظر إغلاق شمعة 15m تحت ${sup_15m:,.2f}"
         )
 
     sl_dist = max(atr * 1.5, 2.5)
     struct_ok_buy = (bos_dir == "BUY" or chart_dir == "BUY")
     struct_ok_sell = (bos_dir == "SELL" or chart_dir == "SELL")
 
-    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and struct_ok_buy:
-        signal = "🟢 إشارة شراء مؤكدة 3/3 (BUY)"
+    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY" and struct_ok_buy:
+        signal = "🟢 إشارة شراء مؤكدة 5/5 (BUY)"
         sl = price - sl_dist
         tp1 = price + (sl_dist * 1.5)
         tp2 = price + (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
-    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and struct_ok_sell:
-        signal = "🔴 إشارة بيع مؤكدة 3/3 (SELL)"
+    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL" and struct_ok_sell:
+        signal = "🔴 إشارة بيع مؤكدة 5/5 (SELL)"
         sl = price + sl_dist
         tp1 = price - (sl_dist * 1.5)
         tp2 = price - (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
     else:
-        signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات والهيكل"
-        levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب إغلاق الشمعة."
+        signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات وإغلاق الشمعة"
+        levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب منطقة الارتداد وإغلاق الشمعة بالأعلى."
 
     time_str, session_txt = get_egypt_session()
     news_txt = check_news_alert()
@@ -318,12 +386,14 @@ def run_bot():
         f"🔭 تأكيد الفريمات (MTF):\n"
         f"• فريم الساعة (1H): {lbl_1h} (RSI: {rsi_1h:.0f})\n"
         f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
-        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n\n"
-        f"🏛️ الهيكل والنماذج (Price Action):\n"
+        f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
+        f"• شمعة 1 دقيقة (1m): {pattern_name}\n\n"
+        f"🏛️ الهيكل والنماذج (Chart Patterns):\n"
         f"• هيكل السوق: {bos_txt}\n"
-        f"• النماذج: {chart_pat_txt}\n\n"
-        f"📐 مستويات فيبوناتشي (5m):\n"
-        f"• 38.2%: ${fib382:,.2f} | 50%: ${fib500:,.2f} | 61.8%: ${fib618:,.2f}\n\n"
+        f"• النماذج الكلاسيكية: {chart_pat_txt}\n\n"
+        f"📐 فيبوناتشي اليوم السابق (Daily High-Low):\n"
+        f"• القمة: ${d_high:,.2f} | القاع: ${d_low:,.2f}\n"
+        f"• 38.2%: ${d_fib382:,.2f} | 50%: ${d_fib500:,.2f} | 61.8%: ${d_fib618:,.2f}\n\n"
         f"{entry_guide}\n\n"
         f"{levels_txt}\n\n"
         f"🕒 الجلسة: {session_txt}\n"
