@@ -134,6 +134,75 @@ def detect_candle_pattern(candles):
         return "Shooting Star (شهاب هابط)", "SELL"
     return "لا يوجد نموذج مؤكد", "NEUTRAL"
 
+def analyze_structure_and_patterns(candles, price, offset=0.0, atr=2.0):
+    window = candles[-70:] if len(candles) >= 70 else candles
+    swing_highs, swing_lows = [], []
+    for i in range(2, len(window) - 2):
+        h = window[i]["h"] - offset
+        l = window[i]["l"] - offset
+        if h >= (window[i-1]["h"] - offset) and h >= (window[i-2]["h"] - offset) and h > (window[i+1]["h"] - offset) and h > (window[i+2]["h"] - offset):
+            swing_highs.append((i, h))
+        if l <= (window[i-1]["l"] - offset) and l <= (window[i-2]["l"] - offset) and l < (window[i+1]["l"] - offset) and l < (window[i+2]["l"] - offset):
+            swing_lows.append((i, l))
+
+    bos_txt = "هيكل متوازن (بدون كسر واضح)"
+    bos_dir = "NEUTRAL"
+    if len(swing_highs) >= 2 and len(swing_lows) >= 2:
+        h1_idx, h1 = swing_highs[-2]
+        h2_idx, h2 = swing_highs[-1]
+        l1_idx, l1 = swing_lows[-2]
+        l2_idx, l2 = swing_lows[-1]
+        if h2 < h1 and price > h2:
+            bos_txt = f"🟢 كسر هيكل صاعد (BOS) فوق ${h2:,.2f}"
+            bos_dir = "BUY"
+        elif l2 > l1 and price < l2:
+            bos_txt = f"🔴 كسر هيكل هابط (BOS) تحت ${l2:,.2f}"
+            bos_dir = "SELL"
+        elif h2 > h1 and l2 > l1:
+            bos_txt = f"📈 هيكل صاعد (HH/HL) | دعم: ${l2:,.2f}"
+            bos_dir = "BUY"
+        elif h2 < h1 and l2 < l1:
+            bos_txt = f"📉 هيكل هابط (LH/LL) | مقاومة: ${h2:,.2f}"
+            bos_dir = "SELL"
+
+    tol = max(atr * 0.7, 1.5)
+    chart_pat_txt = "لا يوجد نموذج كلاسيكي مكتمل"
+    chart_dir = "NEUTRAL"
+
+    if len(swing_highs) >= 2:
+        i1, p1 = swing_highs[-2]
+        i2, p2 = swing_highs[-1]
+        if abs(p1 - p2) <= tol and i2 - i1 >= 4:
+            neckline = min((window[k]["l"] - offset) for k in range(i1, i2 + 1))
+            if price < neckline:
+                chart_pat_txt = f"🔴 قمة مزدوجة + كسر خط العنق (${neckline:,.2f})"
+                chart_dir = "SELL"
+            else:
+                chart_pat_txt = f"⚠️ قمة مزدوجة قيد التكوّن (خط العنق: ${neckline:,.2f})"
+
+    if chart_dir == "NEUTRAL" and len(swing_lows) >= 2:
+        i1, p1 = swing_lows[-2]
+        i2, p2 = swing_lows[-1]
+        if abs(p1 - p2) <= tol and i2 - i1 >= 4:
+            neckline = max((window[k]["h"] - offset) for k in range(i1, i2 + 1))
+            if price > neckline:
+                chart_pat_txt = f"🟢 قاع مزدوج + كسر خط العنق (${neckline:,.2f})"
+                chart_dir = "BUY"
+            else:
+                chart_pat_txt = f"⚠️ قاع مزدوج قيد التكوّن (خط العنق: ${neckline:,.2f})"
+
+    if chart_dir == "NEUTRAL" and swing_highs and swing_lows:
+        last_h = swing_highs[-1][1]
+        last_l = swing_lows[-1][1]
+        if abs(price - last_h) <= tol and window[-1]["c"] - offset > last_h - (tol * 0.3):
+            chart_pat_txt = f"🔄 إعادة اختبار مقاومة مخترقة (${last_h:,.2f})"
+            chart_dir = "BUY"
+        elif abs(price - last_l) <= tol and window[-1]["c"] - offset < last_l + (tol * 0.3):
+            chart_pat_txt = f"🔄 إعادة اختبار دعم مكسور (${last_l:,.2f})"
+            chart_dir = "SELL"
+
+    return bos_txt, bos_dir, chart_pat_txt, chart_dir
+
 def check_news_alert():
     try:
         url = "https://news.google.com/rss/search?q=gold+price+OR+Federal+Reserve+OR+CPI+XAUUSD&hl=en-US&gl=US&ceid=US:en"
@@ -199,6 +268,7 @@ def run_bot():
     atr = calc_atr(c5, 14)
     s_high, s_low, fib382, fib500, fib618 = calc_fibonacci(c5, offset, 40)
     pattern_name, pattern_dir = detect_candle_pattern(c1)
+    bos_txt, bos_dir, chart_pat_txt, chart_dir = analyze_structure_and_patterns(c5, price, offset, atr)
 
     dir_5m = "NEUTRAL"
     if dir_5m_base == "BUY" and price > vwap and rsi7 <= 72:
@@ -239,20 +309,23 @@ def run_bot():
         )
 
     sl_dist = max(atr * 1.5, 2.5)
-    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY":
-        signal = "🟢 إشارة شراء مؤكدة 4/4 (BUY)"
+    struct_ok_buy = (bos_dir == "BUY" or chart_dir == "BUY")
+    struct_ok_sell = (bos_dir == "SELL" or chart_dir == "SELL")
+
+    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY" and struct_ok_buy:
+        signal = "🟢 إشارة شراء مؤكدة 5/5 (BUY)"
         sl = price - sl_dist
         tp1 = price + (sl_dist * 1.5)
         tp2 = price + (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
-    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL":
-        signal = "🔴 إشارة بيع مؤكدة 4/4 (SELL)"
+    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL" and struct_ok_sell:
+        signal = "🔴 إشارة بيع مؤكدة 5/5 (SELL)"
         sl = price + sl_dist
         tp1 = price - (sl_dist * 1.5)
         tp2 = price - (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
     else:
-        signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات وإغلاق الشمعة"
+        signal = "🟡 انتظار (WAIT) - ننتظر تطابق الفريمات والهيكل"
         levels_txt = "⏳ مفيش دخول فوري الآن؛ راقب منطقة إغلاق الشمعة بالأعلى."
 
     time_str, session_txt = get_egypt_session()
@@ -267,6 +340,9 @@ def run_bot():
         f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
         f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
         f"• شمعة 1 دقيقة (1m): {pattern_name}\n\n"
+        f"🏛️ الهيكل والنماذج (Price Action):\n"
+        f"• هيكل السوق: {bos_txt}\n"
+        f"• النماذج: {chart_pat_txt}\n\n"
         f"📐 مستويات فيبوناتشي (5m):\n"
         f"• 38.2%: ${fib382:,.2f} | 50%: ${fib500:,.2f} | 61.8%: ${fib618:,.2f}\n\n"
         f"{entry_guide}\n\n"
