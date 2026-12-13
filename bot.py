@@ -282,9 +282,9 @@ def send_telegram(text):
 
 def run_bot():
     c1d = fetch_gold_ohlc("5d", "1d")
-    c1h = fetch_gold_ohlc("5d", "1h")
-    c15 = fetch_gold_ohlc("2d", "15m")
-    c5 = fetch_gold_ohlc("1d", "5m")
+    c1h = fetch_gold_ohlc("1mo", "1h")
+    c15 = fetch_gold_ohlc("5d", "15m")
+    c5 = fetch_gold_ohlc("5d", "5m")
     if len(c1h) < 22 or len(c15) < 22 or len(c5) < 25:
         send_telegram("⚠️ البيانات غير كافية للتحليل حالياً.")
         return
