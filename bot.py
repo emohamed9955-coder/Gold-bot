@@ -28,7 +28,7 @@ def fetch_spot_gold():
         pass
     return None
 
-def fetch_gold_ohlc(range_str="1d", interval="5m"):
+def fetch_gold_ohlc(range_str="5d", interval="5m"):
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range={range_str}&interval={interval}"
     data = fetch_json(url)
     result = data["chart"]["result"][0]
@@ -82,11 +82,12 @@ def calc_atr(candles, period=14):
     recent = trs[-period:]
     return sum(recent) / len(recent)
 
-def calc_vwap(candles):
+def calc_vwap(candles, lookback=48):
+    recent = candles[-lookback:] if len(candles) >= lookback else candles
     total_pv = 0.0
     total_v = 0.0
     typical_prices = []
-    for c in candles:
+    for c in recent:
         tp = (c["h"] + c["l"] + c["c"]) / 3.0
         typical_prices.append(tp)
         if c["v"] > 0:
@@ -281,7 +282,6 @@ def send_telegram(text):
         return resp.read().decode("utf-8")
 
 def run_bot():
-    c1d = fetch_gold_ohlc("5d", "1d")
     c1h = fetch_gold_ohlc("1mo", "1h")
     c15 = fetch_gold_ohlc("5d", "15m")
     c5 = fetch_gold_ohlc("5d", "5m")
@@ -304,7 +304,7 @@ def run_bot():
     dir_15m, lbl_15m, _, _, rsi_15m = analyze_timeframe(c15, offset)
     dir_5m_base, lbl_5m, _, _, rsi_5m = analyze_timeframe(c5, offset)
 
-    vwap = calc_vwap(c5) - offset
+    vwap = calc_vwap(c5, 48) - offset
     atr = calc_atr(c5, 14)
     pattern_name, pattern_dir = detect_candle_pattern(c5)
     bos_txt, bos_dir, chart_pat_txt, chart_dir = detect_chart_patterns(c5, price, offset, atr)
@@ -315,42 +315,34 @@ def run_bot():
     elif dir_5m_base == "SELL" and price < vwap and rsi_5m >= 28:
         dir_5m = "SELL"
 
-    if len(c1d) >= 2:
-        prev_day = c1d[-2]
-        d_high = prev_day["h"] - offset
-        d_low = prev_day["l"] - offset
-    else:
-        d_high = max(c["h"] for c in c5[-40:]) - offset
-        d_low = min(c["l"] for c in c5[-40:]) - offset
-    d_fib382, d_fib500, d_fib618 = calc_fib_levels(d_high, d_low)
+    # توحيد فيبوناتشي على الموجة الحالية (آخر 32 شمعة 15m = آخر 8 ساعات)
+    wave_high = max(c["h"] for c in c15[-32:]) - offset
+    wave_low = min(c["l"] for c in c15[-32:]) - offset
+    fib382, fib500, fib618 = calc_fib_levels(wave_high, wave_low)
 
-    m5_high = max(c["h"] for c in c5[-40:]) - offset
-    m5_low = min(c["l"] for c in c5[-40:]) - offset
-    m5_382, m5_500, m5_618 = calc_fib_levels(m5_high, m5_low)
-
-    res_15m = max(c["h"] for c in c15[-16:]) - offset
-    sup_15m = min(c["l"] for c in c15[-16:]) - offset
-    zone_low = min(m5_500, m5_618)
-    zone_high = max(m5_500, m5_618)
+    res_15m = max(c["h"] for c in c15[-12:]) - offset
+    sup_15m = min(c["l"] for c in c15[-12:]) - offset
+    zone_low = min(fib500, fib618)
+    zone_high = max(fib500, fib618)
 
     if dir_1h == "BUY" and dir_15m == "BUY":
         entry_guide = (
             f"🟢 خطة الدخول (الاتجاه العام صاعد):\n"
-            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${m5_500:,.2f}) و 61.8% (${m5_618:,.2f})\n"
-            f"• انتظار إغلاق الشمعة: استنى إغلاق شمعة 5m أو 15m خضراء داخل (${zone_low:,.2f} - ${zone_high:,.2f}) أو فوق VWAP (${vwap:,.2f})\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${fib500:,.2f}) و 61.8% (${fib618:,.2f})\n"
+            f"• انتظار إغلاق الشمعة: استنى إغلاق شمعة 5m أو 15m خضراء داخل (${zone_low:,.2f} - ${zone_high:,.2f})\n"
             f"• اختراق الشراء: لو شمعة 15m قفلت فوق مقاومة ${res_15m:,.2f}"
         )
     elif dir_1h == "SELL" and dir_15m == "SELL":
         entry_guide = (
             f"🔴 خطة الدخول (الاتجاه العام هابط):\n"
-            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${m5_500:,.2f}) و 61.8% (${m5_618:,.2f})\n"
-            f"• انتظار إغلاق الشمعة: استنى إغلاق شمعة 5m أو 15m حمراء داخل (${zone_low:,.2f} - ${zone_high:,.2f}) أو تحت VWAP (${vwap:,.2f})\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${fib500:,.2f}) و 61.8% (${fib618:,.2f})\n"
+            f"• انتظار إغلاق الشمعة: استنى إغلاق شمعة 5m أو 15m حمراء داخل (${zone_low:,.2f} - ${zone_high:,.2f})\n"
             f"• كسر البيع: لو شمعة 15m قفلت تحت دعم ${sup_15m:,.2f}"
         )
     else:
         entry_guide = (
             f"🟡 خطة الدخول (الفريمات متضاربة - انتظر إغلاق مؤكد):\n"
-            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${m5_500:,.2f}) و 61.8% (${m5_618:,.2f})\n"
+            f"• منطقة الارتداد المثالية: بين فيبوناتشي 50% (${fib500:,.2f}) و 61.8% (${fib618:,.2f})\n"
             f"• للشراء: انتظر إغلاق شمعة 15m فوق ${res_15m:,.2f}\n"
             f"• للبيع: انتظر إغلاق شمعة 15m تحت ${sup_15m:,.2f}"
         )
@@ -390,9 +382,9 @@ def run_bot():
         f"🏛️ الهيكل والنماذج (Chart Patterns):\n"
         f"• هيكل السوق: {bos_txt}\n"
         f"• النماذج الكلاسيكية: {chart_pat_txt}\n\n"
-        f"📐 فيبوناتشي اليوم السابق (Daily High-Low):\n"
-        f"• القمة: ${d_high:,.2f} | القاع: ${d_low:,.2f}\n"
-        f"• 38.2%: ${d_fib382:,.2f} | 50%: ${d_fib500:,.2f} | 61.8%: ${d_fib618:,.2f}\n\n"
+        f"📐 فيبوناتشي الموجة الحالية (15m):\n"
+        f"• القمة: ${wave_high:,.2f} | القاع: ${wave_low:,.2f}\n"
+        f"• 38.2%: ${fib382:,.2f} | 50%: ${fib500:,.2f} | 61.8%: ${fib618:,.2f}\n\n"
         f"{entry_guide}\n\n"
         f"{levels_txt}\n\n"
         f"🕒 الجلسة: {session_txt}\n"
@@ -403,4 +395,4 @@ def run_bot():
 
 if __name__ == "__main__":
     run_bot()
-    
+            
