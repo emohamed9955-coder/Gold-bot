@@ -143,7 +143,7 @@ def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
         if l <= (window[i-1]["l"] - offset) and l <= (window[i-2]["l"] - offset) and l < (window[i+1]["l"] - offset) and l < (window[i+2]["l"] - offset):
             swing_lows.append((i, l))
 
-    bos_txt = "هيكل متوازن (بدون كسر واضح)"
+    bos_txt = "هيكل متوازن"
     bos_dir = "NEUTRAL"
     if len(swing_highs) >= 2 and len(swing_lows) >= 2:
         h1, h2 = swing_highs[-2][1], swing_highs[-1][1]
@@ -162,7 +162,7 @@ def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
             bos_dir = "SELL"
 
     tol = max(atr * 0.7, 1.5)
-    pat_txt = "لا يوجد نموذج كلاسيكي مكتمل حالياً"
+    pat_txt = "لا يوجد نموذج كلاسيكي مكتمل"
     pat_dir = "NEUTRAL"
 
     if len(swing_highs) >= 3:
@@ -173,7 +173,7 @@ def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
                 pat_txt = f"🔴 رأس وكتفين + كسر خط العنق (${neck:,.2f})"
                 pat_dir = "SELL"
             else:
-                pat_txt = f"⚠️ رأس وكتفين قيد التكوّن (كسر البيع تحت ${neck:,.2f})"
+                pat_txt = f"⚠️ رأس وكتفين قيد التكوّن (خط العنق: ${neck:,.2f})"
 
     if pat_dir == "NEUTRAL" and len(swing_lows) >= 3:
         (i1, s1), (i2, head), (i3, s2) = swing_lows[-3], swing_lows[-2], swing_lows[-1]
@@ -183,7 +183,7 @@ def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
                 pat_txt = f"🟢 رأس وكتفين مقلوب + اختراق خط العنق (${neck:,.2f})"
                 pat_dir = "BUY"
             else:
-                pat_txt = f"⚠️ رأس وكتفين مقلوب قيد التكوّن (اختراق الشراء فوق ${neck:,.2f})"
+                pat_txt = f"⚠️ رأس وكتفين مقلوب قيد التكوّن (خط العنق: ${neck:,.2f})"
 
     if pat_dir == "NEUTRAL" and len(swing_highs) >= 2:
         i1, p1 = swing_highs[-2]
@@ -222,8 +222,6 @@ def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
                 pat_dir = "SELL"
             else:
                 pat_txt = f"📐 مثلث هابط (ننتظر إغلاق تحت ${min(l1, l2):,.2f})"
-        elif h2 < h1 - tol and l2 > l1 + tol:
-            pat_txt = f"📐 مثلث متماثل (نطاق ${l2:,.2f} - ${h2:,.2f})"
 
     if pat_dir == "NEUTRAL" and len(window) >= 20:
         pole_move = (window[-10]["c"] - offset) - (window[-20]["c"] - offset)
@@ -234,15 +232,44 @@ def detect_chart_patterns(candles, price, offset=0.0, atr=2.0):
                 pat_txt = f"🟢 علم صاعد (Bull Flag) + اختراق (${flag_high:,.2f})"
                 pat_dir = "BUY"
             else:
-                pat_txt = f"🚩 علم صاعد قيد التكوّن (شراء لو أغلق فوق ${flag_high:,.2f})"
+                pat_txt = f"🚩 علم صاعد (اختراق شراء فوق ${flag_high:,.2f})"
         elif pole_move < -atr * 2.5 and (flag_high - flag_low) < abs(pole_move) * 0.6:
             if price < flag_low:
                 pat_txt = f"🔴 علم هابط (Bear Flag) + كسر (${flag_low:,.2f})"
                 pat_dir = "SELL"
             else:
-                pat_txt = f"🚩 علم هابط قيد التكوّن (بيع لو أغلق تحت ${flag_low:,.2f})"
+                pat_txt = f"🚩 علم هابط (كسر بيع تحت ${flag_low:,.2f})"
 
     return bos_txt, bos_dir, pat_txt, pat_dir
+
+def interpret_news_title(raw_title):
+    t = raw_title.lower()
+    if any(k in t for k in ["fed", "powell", "rate", "fomc"]):
+        if any(k in t for k in ["cut", "lower", "dovish", "pause", "ease"]):
+            return "الخبر: توقعات خفض الفائدة الأمريكية", "🟢 مفيد للذهب (يميل للشراء / الصعود)"
+        if any(k in t for k in ["hike", "raise", "hawkish", "tight"]):
+            return "الخبر: توقعات تشديد أو رفع الفائدة الأمريكية", "🔴 يضر الذهب (يميل للبيع / الهبوط)"
+        return "الخبر: تصريحات أو ترقّب قرار الفيدرالي", "🟡 تذبذب قوي (انتظر استقرار السعر بعد الخبر)"
+    if any(k in t for k in ["cpi", "inflation", "pce"]):
+        if any(k in t for k in ["cool", "drop", "fall", "slow", "ease", "revive"]):
+            return "الخبر: تباطؤ التضخم الأمريكي (CPI)", "🟢 مفيد للذهب (قد يدعم الشراء / الصعود)"
+        if any(k in t for k in ["hot", "rise", "jump", "surge", "high"]):
+            return "الخبر: ارتفاع التضخم الأمريكي (CPI)", "🔴 يضغط على الذهب (قد يدفع للبيع / الهبوط)"
+        return "الخبر: ترقّب بيانات التضخم الأمريكية (CPI)", "🟡 تذبذب عنيف متوقع وقت صدور الخبر"
+    if any(k in t for k in ["nfp", "payroll", "jobs", "unemployment"]):
+        if any(k in t for k in ["weak", "miss", "slow", "fall", "rise"]):
+            return "الخبر: ضعف بيانات الوظائف الأمريكية", "🟢 مفيد للذهب (يضعف الدولار ويدعم الشراء)"
+        if any(k in t for k in ["strong", "beat", "surge", "gain"]):
+            return "الخبر: قوة سوق العمل الأمريكي", "🔴 يضر الذهب (يقوّي الدولار ويدفع للبيع)"
+        return "الخبر: بيانات سوق العمل الأمريكي (الوظائف)", "🟡 حركة سريعة متوقعة وقت الإعلان"
+    if any(k in t for k in ["war", "geopolit", "safe haven", "crisis", "conflict", "tariff"]):
+        return "الخبر: توترات جيوسياسية وطلب ملاذ آمن", "🟢 مفيد للذهب (يميل للشراء / الصعود)"
+    if any(k in t for k in ["dollar", "usd", "yield"]):
+        if any(k in t for k in ["rise", "gain", "strong", "jump", "rally"]):
+            return "الخبر: صعود الدولار أو عوائد السندات", "🔴 يضر الذهب (يضغط للبيع / الهبوط)"
+        if any(k in t for k in ["fall", "drop", "weak", "slip"]):
+            return "الخبر: هبوط الدولار أو عوائد السندات", "🟢 مفيد للذهب (يدعم الشراء / الصعود)"
+    return "الخبر: متابعة حركة الذهب العالمية", "🟡 تأثير متوسط (الاعتماد على التحليل الفني)"
 
 def check_news_alert():
     try:
@@ -251,16 +278,17 @@ def check_news_alert():
         with urllib.request.urlopen(req, timeout=10) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
-        keywords = ["fed", "powell", "cpi", "inflation", "interest rate", "payroll", "nfp"]
+        keywords = ["fed", "powell", "cpi", "inflation", "interest rate", "payroll", "nfp", "dollar", "yield", "war", "tariff"]
         for item in root.findall("./channel/item")[:5]:
             raw_title = item.findtext("title") or ""
             title = raw_title.lower()
             for kw in keywords:
                 if kw in title:
-                    return f"⚠️ تنبيه أخبار مهمة: {raw_title}"
+                    ar_topic, impact = interpret_news_title(raw_title)
+                    return f"📰 {ar_topic}\n• التأثير: {impact}\n• العنوان: {raw_title}"
     except Exception:
         pass
-    return "✅ لا توجد أخبار عاجلة حالياً"
+    return "✅ لا توجد أخبار اقتصادية عاجلة مؤثرة حالياً"
 
 def get_egypt_session():
     egypt_now = datetime.now(timezone(timedelta(hours=2)))
@@ -315,7 +343,6 @@ def run_bot():
     elif dir_5m_base == "SELL" and price < vwap and rsi_5m >= 28:
         dir_5m = "SELL"
 
-    # توحيد فيبوناتشي على الموجة الحالية (آخر 32 شمعة 15m = آخر 8 ساعات)
     wave_high = max(c["h"] for c in c15[-32:]) - offset
     wave_low = min(c["l"] for c in c15[-32:]) - offset
     fib382, fib500, fib618 = calc_fib_levels(wave_high, wave_low)
@@ -348,17 +375,19 @@ def run_bot():
         )
 
     sl_dist = max(atr * 1.5, 2.5)
-    struct_ok_buy = (bos_dir == "BUY" or chart_dir == "BUY")
-    struct_ok_sell = (bos_dir == "SELL" or chart_dir == "SELL")
+    extra_buy = (pattern_dir == "BUY" or bos_dir == "BUY" or chart_dir == "BUY")
+    extra_sell = (pattern_dir == "SELL" or bos_dir == "SELL" or chart_dir == "SELL")
 
-    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY" and pattern_dir == "BUY" and struct_ok_buy:
-        signal = "🟢 إشارة شراء مؤكدة 5/5 (BUY)"
+    if dir_1h == "BUY" and dir_15m == "BUY" and dir_5m == "BUY":
+        tag = "مؤكدة بالهيكل والشموع" if extra_buy else "توافق الفريمات الثلاثة"
+        signal = f"🟢 إشارة دخول شراء (BUY) - {tag}"
         sl = price - sl_dist
         tp1 = price + (sl_dist * 1.5)
         tp2 = price + (sl_dist * 2.5)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
-    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL" and pattern_dir == "SELL" and struct_ok_sell:
-        signal = "🔴 إشارة بيع مؤكدة 5/5 (SELL)"
+    elif dir_1h == "SELL" and dir_15m == "SELL" and dir_5m == "SELL":
+        tag = "مؤكدة بالهيكل والشموع" if extra_sell else "توافق الفريمات الثلاثة"
+        signal = f"🔴 إشارة دخول بيع (SELL) - {tag}"
         sl = price + sl_dist
         tp1 = price - (sl_dist * 1.5)
         tp2 = price - (sl_dist * 2.5)
@@ -374,25 +403,26 @@ def run_bot():
         f"🪙 تحليل الذهب المركز (XAU/USD) | {time_str}\n"
         f"💰 السعر الحالي: ${price:,.2f} ({price_note})\n"
         f"📢 القرار: {signal}\n\n"
-        f"🔭 تأكيد الفريمات (MTF):\n"
+        f"🔭 تأكيد الفريمات:\n"
         f"• فريم الساعة (1H): {lbl_1h} (RSI: {rsi_1h:.0f})\n"
         f"• فريم 15 دقيقة (15m): {lbl_15m} (RSI: {rsi_15m:.0f})\n"
         f"• فريم 5 دقائق (5m): {lbl_5m} | VWAP: ${vwap:,.2f}\n"
         f"• شمعة 5 دقائق (5m): {pattern_name}\n\n"
-        f"🏛️ الهيكل والنماذج (Chart Patterns):\n"
+        f"🏛️ الهيكل والنماذج:\n"
         f"• هيكل السوق: {bos_txt}\n"
         f"• النماذج الكلاسيكية: {chart_pat_txt}\n\n"
         f"📐 فيبوناتشي الموجة الحالية (15m):\n"
         f"• القمة: ${wave_high:,.2f} | القاع: ${wave_low:,.2f}\n"
+        f"• المنتصف (0.50): ${fib500:,.2f}\n"
         f"• 38.2%: ${fib382:,.2f} | 50%: ${fib500:,.2f} | 61.8%: ${fib618:,.2f}\n\n"
         f"{entry_guide}\n\n"
         f"{levels_txt}\n\n"
         f"🕒 الجلسة: {session_txt}\n"
         f"{news_txt}\n"
-        f"⚠️ للتعليم والحساب التجريبي (Demo) فقط - إدارة رأس المال 1%."
+        f"⚠️ للحساب التجريبي (Demo) فقط - إدارة رأس المال 1%."
     )
     send_telegram(msg)
 
 if __name__ == "__main__":
     run_bot()
-            
+                         
