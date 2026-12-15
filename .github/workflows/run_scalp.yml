@@ -1,0 +1,19 @@
+name: Gold Scalp Box Bot
+
+on:
+  workflow_dispatch:
+
+jobs:
+  run-scalp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run Scalp Bot
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          MY_CHAT_ID: ${{ secrets.MY_CHAT_ID }}
+        run: python bot_scalp.py
+        
