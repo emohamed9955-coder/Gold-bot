@@ -12,19 +12,17 @@ def fetch_json(url):
         return json.loads(resp.read().decode("utf-8"))
 
 def fetch_spot_gold():
-    try:
-        data = fetch_json("https://api.gold-api.com/price/XAU")
-        if "price" in data and data["price"]:
-            return float(data["price"])
-    except Exception:
-        pass
-    try:
-        data = fetch_json("https://data-asg.goldprice.org/dbXRates/USD")
-        items = data.get("items", [])
-        if items and "xauPrice" in items[0]:
-            return float(items[0]["xauPrice"])
-    except Exception:
-        pass
+    for url, key_fn in [
+        ("https://api.gold-api.com/price/XAU", lambda d: float(d["price"])),
+        ("https://data-asg.goldprice.org/dbXRates/USD", lambda d: float(d["items"][0]["xauPrice"]))
+    ]:
+        try:
+            data = fetch_json(url)
+            val = key_fn(data)
+            if val > 1000:
+                return val
+        except Exception:
+            pass
     return None
 
 def fetch_gold_ohlc(range_str="5d", interval="5m"):
@@ -109,27 +107,17 @@ def analyze_timeframe(candles, offset=0.0):
         return "SELL", "🔴 هابط", rsi
     return "NEUTRAL", "🟡 عرضي", rsi
 
-def check_5m_close_trigger(c5, zone_low, zone_high, vwap, offset=0.0):
+def check_5m_closed_candle(c5, offset=0.0):
     if len(c5) < 3:
         return "NEUTRAL", "بيانات غير كافية"
-    prev = c5[-2]
-    curr = c5[-1]
-    c_open = curr["o"] - offset
-    c_close = curr["c"] - offset
-    c_low = curr["l"] - offset
-    c_high = curr["h"] - offset
-    p_open = prev["o"] - offset
-    p_close = prev["c"] - offset
-
-    touched_buy_zone = (c_low <= zone_high + 1.5 and c_low >= zone_low - 2.5) or (c_low <= vwap + 1.5 and c_close > vwap)
-    if c_close > c_open and (touched_buy_zone or (c_close >= p_open and p_close < p_open)):
-        return "BUY", f"🟢 إغلاق شمعة 5m زرقاء صاعدة (${c_close:,.2f})"
-
-    touched_sell_zone = (c_high >= zone_low - 1.5 and c_high <= zone_high + 2.5) or (c_high >= vwap - 1.5 and c_close < vwap)
-    if c_close < c_open and (touched_sell_zone or (c_close <= p_open and p_close > p_open)):
-        return "SELL", f"🔴 إغلاق شمعة 5m حمراء هابطة (${c_close:,.2f})"
-
-    return "NEUTRAL", "⏳ ننتظر إغلاق شمعة 5m مؤكدة"
+    closed = c5[-2]
+    c_open = closed["o"] - offset
+    c_close = closed["c"] - offset
+    if c_close > c_open:
+        return "BUY", f"🟢 أغلقت زرقاء صاعدة (${c_close:,.2f})"
+    if c_close < c_open:
+        return "SELL", f"🔴 أغلقت حمراء هابطة (${c_close:,.2f})"
+    return "NEUTRAL", "🟡 شمعة تعادل (Doji)"
 
 def get_egypt_session():
     egypt_now = datetime.now(timezone(timedelta(hours=2)))
@@ -176,30 +164,30 @@ def run_bot():
     zone_low = min(fib500, fib618)
     zone_high = max(fib500, fib618)
 
-    candle_dir, candle_txt = check_5m_close_trigger(c5, zone_low, zone_high, vwap, offset)
+    candle_dir, candle_txt = check_5m_closed_candle(c5, offset)
     sl_dist = max(atr * 1.3, 2.5)
 
     if dir_15m == "BUY" and dir_5m == "BUY" and candle_dir == "BUY" and price > vwap:
         tag = "🔥 متوافقة مع الساعة (1H)" if dir_1h == "BUY" else "⚡ ارتداد سكالبينج (عكس 1H - أمّن بدري)"
         signal = f"🟢 دخول شراء (BUY) | {tag}"
-        sl = min(zone_low - 1.5, price - sl_dist)
-        tp1 = price + max((price - sl) * 1.2, 4.0)
-        tp2 = price + max((price - sl) * 2.0, 7.0)
+        sl = price - sl_dist
+        tp1 = price + max(sl_dist * 1.3, 4.0)
+        tp2 = price + max(sl_dist * 2.2, 7.0)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
     elif dir_15m == "SELL" and dir_5m == "SELL" and candle_dir == "SELL" and price < vwap:
         tag = "🔥 متوافقة مع الساعة (1H)" if dir_1h == "SELL" else "⚡ ارتداد سكالبينج (عكس 1H - أمّن بدري)"
         signal = f"🔴 دخول بيع (SELL) | {tag}"
-        sl = max(zone_high + 1.5, price + sl_dist)
-        tp1 = price - max((sl - price) * 1.2, 4.0)
-        tp2 = price - max((sl - price) * 2.0, 7.0)
+        sl = price + sl_dist
+        tp1 = price - max(sl_dist * 1.3, 4.0)
+        tp2 = price - max(sl_dist * 2.2, 7.0)
         levels_txt = f"🛑 وقف الخسارة (SL): ${sl:,.2f}\n🎯 الهدف الأول (TP1): ${tp1:,.2f}\n🚀 الهدف الثاني (TP2): ${tp2:,.2f}"
     else:
         signal = "🟡 انتظار (WAIT) - راقب الصندوق وإغلاق شمعة 5m"
         levels_txt = (
             f"📦 صندوق الارتداد (فيبوناتشي + VWAP):\n"
             f"• المنطقة: ${zone_low:,.2f} - ${zone_high:,.2f} | VWAP: ${vwap:,.2f}\n"
-            f"• شراء: لو شمعة 5m قفلت زرقاء جوه/فوق الصندوق\n"
-            f"• بيع: لو شمعة 5m قفلت حمراء تحت ${zone_low:,.2f}"
+            f"• شراء: لو شمعة 5m على Exness قفلت زرقاء جوه/فوق الصندوق\n"
+            f"• بيع: لو شمعة 5m على Exness قفلت حمراء تحت ${zone_low:,.2f}"
         )
 
     time_str, session_txt = get_egypt_session()
@@ -210,7 +198,7 @@ def run_bot():
         f"🔭 الفريمات:\n"
         f"• 1H: {lbl_1h} ({rsi_1h:.0f}) | 15m: {lbl_15m} ({rsi_15m:.0f}) | 5m: {lbl_5m} ({rsi_5m:.0f})\n"
         f"• VWAP: ${vwap:,.2f}\n"
-        f"• شمعة 5m: {candle_txt}\n\n"
+        f"• آخر شمعة 5m قفلت: {candle_txt}\n\n"
         f"📐 الصندوق الذهبي (50% - 61.8%):\n"
         f"• ${zone_low:,.2f} إلى ${zone_high:,.2f}\n\n"
         f"{levels_txt}\n\n"
@@ -221,4 +209,4 @@ def run_bot():
 
 if __name__ == "__main__":
     run_bot()
-  
+        
