@@ -548,7 +548,80 @@ def build_report() -> str:
         sl_price = box_low - max(atr15 * 0.4, 2.0)
         tp1 = hi
         tp2 = hi + atr15 * 1.2
-        plan = (
+                plan = (
             f"• شراء من الصندوق: ${box_low:.2f} - ${box_high:.2f} مع شمعة 5m زرقاء\n"
             f"• أو اختراق شراء: إغلاق 15m فوق ${hi:.2f}\n"
+            f"• SL: ${sl_price:.2f} | TP1: ${tp1:.2f} | TP2: ${tp2:.2f}"
+        )
+    elif entry_dir == "SELL":
+        sl_price = box_high + max(atr15 * 0.4, 2.0)
+        tp1 = lo
+        tp2 = lo - atr15 * 1.2
+        plan = (
+            f"• بيع من الصندوق: ${box_low:.2f} - ${box_high:.2f} مع شمعة 5m حمراء\n"
+            f"• أو كسر بيع: إغلاق 15m تحت ${lo:.2f}\n"
+            f"• SL: ${sl_price:.2f} | TP1: ${tp1:.2f} | TP2: ${tp2:.2f}"
+        )
+    else:
+        plan = (
+            f"• شراء: إغلاق 5m زرقاء فوق ${box_high:.2f} (أو بعد LG قاع آسيا)\n"
+            f"• بيع: إغلاق 5m حمراء تحت ${box_low:.2f} (أو بعد LG قمة آسيا)\n"
+            f"• اختراق شراء: فوق ${hi:.2f} | كسر بيع: تحت ${lo:.2f}"
+        )
+
+    asia_txt = (
+        f"${sess['asia_low']:.2f} إلى ${sess['asia_high']:.2f}"
+        if sess["asia_high"] is not None and sess["asia_low"] is not None
+        else "قيد التشكّل"
+    )
+
+    news_title, news_impact = fetch_latest_news()
+    news_block = (
+        f"• {news_impact}\n• العنوان: {news_title[:90]}"
+        if news_title
+        else f"• {news_impact}"
+    )
+
+    time_str = now_eg.strftime("%I:%M %p")
+    msg = (
+        f"🏆 التقرير الشامل للذهب (XAU/USD) | {time_str}\n"
+        f"💰 السعر الفوري: ${spot:.2f} | VWAP: ${vwap:.2f}\n"
+        f"📣 القرار: {decision}\n\n"
+        f"🕒 الجلسات والسيولة (توقيت مصر):\n"
+        f"• المفتوح الآن: {sess['active']}\n"
+        f"• الدمج: {sess['overlap']}\n"
+        f"• قوة السيولة: {sess['liquidity']}% — {sess['advice']}\n"
+        f"• حدود آسيا: {asia_txt}\n"
+        f"• الفتح: سيدني 11م | طوكيو 2ص | لندن 10ص | نيويورك 3م\n\n"
+        f"🔭 اختيار الفريمات (HTF vs LTF):\n"
+        f"• HTF (1H اتجاه): {b1h_txt} (RSI {rsi1h:.0f})\n"
+        f"• MTF (15m مناطق): {b15_txt} (RSI {rsi15:.0f})\n"
+        f"• LTF (5m دخول): {b5_txt} (RSI {rsi5:.0f}) | آخر إغلاق: {candle_txt}\n\n"
+        f"🏛 مصطلحات SMC الكاملة (14/14):\n"
+        f"• الهيكل (BoS/CHoCH/MSS): {struct_txt}\n"
+        f"• الفجوة (BAG vs FVG): {gap_txt}\n"
+        f"• {ob_txt}\n"
+        f"• {bb_txt}\n"
+        f"• {mb_txt}\n"
+        f"• السيولة (LG): {lg_txt}\n"
+        f"• القمم/القيعان (EQH/EQL): {eq_txt}\n"
+        f"• الكسر الوهمي: {fake_txt}\n"
+        f"• النطاق (CRT): {crt_txt}\n"
+        f"• نموذج كلاسيكي: {pat_txt}\n\n"
+        f"📐 الصندوق الذهبي فيبوناتشي (15m):\n"
+        f"• القمة: ${hi:.2f} | القاع: ${lo:.2f}\n"
+        f"• 38.2%: ${f382:.2f} | 50%: ${f500:.2f} | 61.8%: ${f618:.2f}\n"
+        f"• منطقة الارتداد: ${box_low:.2f} - ${box_high:.2f}\n\n"
+        f"🎯 خطة الدخول:\n{plan}\n\n"
+        f"📰 الأخبار:\n{news_block}\n\n"
+        f"⚠️ للتدريب على التجريبي فقط — التزم بصفقة واحدة و SL."
+    )
+    return msg
+
+
+if __name__ == "__main__":
+    report = build_report()
+    print(report)
+    send_telegram(report)
+
   
