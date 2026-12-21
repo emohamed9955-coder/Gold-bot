@@ -548,7 +548,7 @@ def build_report() -> str:
         sl_price = box_low - max(atr15 * 0.4, 2.0)
         tp1 = hi
         tp2 = hi + atr15 * 1.2
-                plan = (
+        plan = (
             f"• شراء من الصندوق: ${box_low:.2f} - ${box_high:.2f} مع شمعة 5m زرقاء\n"
             f"• أو اختراق شراء: إغلاق 15m فوق ${hi:.2f}\n"
             f"• SL: ${sl_price:.2f} | TP1: ${tp1:.2f} | TP2: ${tp2:.2f}"
