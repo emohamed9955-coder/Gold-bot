@@ -1,3 +1,4 @@
+```python
 import json
 import os
 import urllib.request
@@ -239,6 +240,7 @@ def analyze_sessions(now_eg: datetime, candles_15m):
 # 5) تحليل SMC الكامل (الـ 14 مصطلح)
 # ---------------------------------------------------------
 def detect_structure_smc(candles, atr: float):
+    # يفرق بين BoS (استمرار)، CHoCH (أول كسر عكسي)، و MSS (تحول قوي)
     recent = candles[-36:]
     t1 = recent[:12]
     t2 = recent[12:24]
@@ -270,18 +272,21 @@ def detect_structure_smc(candles, atr: float):
 
 
 def detect_fvg_or_bag(candles, atr: float):
+    # يفرق بين FVG (فجوة عادية) و BAG (فجوة هروب/اختراق غير مملوءة)
     sub = candles[-20:]
     for i in range(len(sub) - 1, 1, -1):
         c1, c2, c3 = sub[i - 2], sub[i - 1], sub[i]
         imp = abs(c2["c"] - c2["o"])
         after_bars = sub[i + 1:]
 
+        # Bullish gap
         if c3["l"] > c1["h"] and (c3["l"] - c1["h"]) >= 0.8:
             filled = any(b["l"] <= c1["h"] for b in after_bars)
             if not filled and imp >= max(1.6 * atr, 3.0):
                 return f"BAG صعودية (فجوة هروب) بين ${c1['h']:.2f} - ${c3['l']:.2f}"
             return f"FVG صعودية (شراء) بين ${c1['h']:.2f} - ${c3['l']:.2f}"
 
+        # Bearish gap
         if c1["l"] > c3["h"] and (c1["l"] - c3["h"]) >= 0.8:
             filled = any(b["h"] >= c1["l"] for b in after_bars)
             if not filled and imp >= max(1.6 * atr, 3.0):
@@ -292,6 +297,7 @@ def detect_fvg_or_bag(candles, atr: float):
 
 
 def detect_ob_bb_mb(candles, atr: float):
+    # يرصد OB (أوردر بلوك)، BB (أوردر بلوك مكسور انقلب دوره)، و MB (كتلة تخفيف)
     sub = candles[-28:]
     ob_txt = "لا يوجد OB قريب مؤكد"
     bb_txt = "لا يوجد BB قريب"
@@ -304,6 +310,7 @@ def detect_ob_bb_mb(candles, atr: float):
             continue
 
         after = sub[i + 1:]
+        # Bullish OB candidate
         if cur["c"] > cur["o"] and prev["c"] < prev["o"]:
             zone_lo, zone_hi = prev["l"], prev["h"]
             broken = any(b["c"] < zone_lo for b in after)
@@ -314,6 +321,7 @@ def detect_ob_bb_mb(candles, atr: float):
             if broken and mb_txt == "لا يوجد MB واضح":
                 mb_txt = f"MB محتمل قرب ${zone_lo:.2f}-${zone_hi:.2f}"
 
+        # Bearish OB candidate
         elif cur["c"] < cur["o"] and prev["c"] > prev["o"]:
             zone_lo, zone_hi = prev["l"], prev["h"]
             broken = any(b["c"] > zone_hi for b in after)
@@ -332,7 +340,7 @@ def detect_eqh_eql(candles):
     if len(sub) < 15:
         return "لا توجد قمم/قيعان متساوية"
     avg_p = sum(b["c"] for b in sub) / len(sub)
-    tol = avg_p * 0.0008
+    tol = avg_p * 0.0008  # تقريباً $3 على الذهب
 
     swing_h = []
     swing_l = []
@@ -390,10 +398,11 @@ def detect_liquidity_and_fakeout(candles_5m, asia_high, asia_low):
 
 
 def detect_crt(candles_1h, candles_5m):
+    # نظرية نطاق الشموع (CRT) على آخر شمعة ساعة (1H) مغلقة
     if len(candles_1h) < 3 or len(candles_5m) < 3:
         return "CRT غير متاح"
-    ref = candles_1h[-2]
-    cur = candles_5m[-2]
+    ref = candles_1h[-2]  # شمعة الساعة السابقة المغلقة
+    cur = candles_5m[-2]  # آخر شمعة 5m مغلقة
     cr_h, cr_l = ref["h"], ref["l"]
 
     if cur["h"] > cr_h and cur["c"] < cr_h:
@@ -543,16 +552,4 @@ def build_report() -> str:
         plan = (
             f"• شراء من الصندوق: ${box_low:.2f} - ${box_high:.2f} مع شمعة 5m زرقاء\n"
             f"• أو اختراق شراء: إغلاق 15m فوق ${hi:.2f}\n"
-            f"• SL: ${sl_price:.2f} | TP1: ${tp1:.2f} | TP2: ${tp2:.2f}"
-        )
-    elif entry_dir == "SELL":
-        sl_price = box_high + max(atr15 * 0.4, 2.0)
-        tp1 = lo
-        tp2 = lo - atr15 * 1.2
-        plan = (
-            f"• بيع من الصندوق: ${box_low:.2f} - ${box_high:.2f} مع شمعة 5m حمراء\n"
-            f"• أو كسر بيع: إغلاق 15m تحت ${lo:.2f}\n"
-            f"• SL: ${sl_price:.2f} | TP1: ${tp1:.2f} | TP2: ${tp2:.2f}"
-        )
-    else:
-       
+  
